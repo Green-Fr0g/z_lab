@@ -1,3 +1,16 @@
+"""全身动作模仿指令模块。
+
+`MotionCommand` 负责参考动作采样、时间步推进以及机器人状态重置。动作 NPZ 的帧率
+需要与环境控制步一致，即 `fps * step_dt == 1`。`pose_range` 中位置单位为米、角度
+单位为弧度；`velocity_range` 中线速度单位为 m/s、角速度单位为 rad/s；
+`joint_position_range` 单位为弧度。
+
+自适应采样参数：`adaptive_kernel_size` 是失败分布平滑核窗口，`adaptive_lambda`
+是核权重衰减率，`adaptive_uniform_ratio` 是均匀探索比例，`adaptive_alpha` 是
+失败统计的指数移动平均系数。可参考 `tasks/mimic/tracking_env_cfg.py` 中的完整
+`MotionCommandCfg` 配置示例。
+"""
+
 from __future__ import annotations
 
 import math
@@ -56,6 +69,11 @@ class MotionLoader:
         data = np.load(motion_file, allow_pickle=True)
 
         self.fps = float(np.asarray(data["fps"]).reshape(-1)[0])
+        if self.fps <= 0.0:
+            raise ValueError(f"Motion file '{motion_file}' has a non-positive fps: {self.fps}")
+        self.root_link_name = (
+            str(np.asarray(data["root_link_name"]).reshape(-1)[0]) if "root_link_name" in data else None
+        )
         self.joint_pos = torch.tensor(data["dof_positions"], dtype=torch.float32, device=device)
         self.joint_vel = torch.tensor(data["dof_velocities"], dtype=torch.float32, device=device)
         self._body_pos_w = torch.tensor(data["body_positions"], dtype=torch.float32, device=device)
@@ -78,6 +96,13 @@ class MotionLoader:
                     f"but the task requested {len(requested_body_names)}."
                 )
             self.motion_body_names = requested_body_names
+        if not requested_body_names:
+            raise ValueError(f"At least one body name is required, got: {requested_body_names}")
+        if self.root_link_name is not None and requested_body_names[0] != self.root_link_name:
+            raise ValueError(
+                f"Motion file '{motion_file}' root link is '{self.root_link_name}', "
+                f"but the first requested body is '{requested_body_names[0]}'."
+            )
         self._body_indexes = torch.tensor(
             _index_by_names(self.motion_body_names, requested_body_names, "body"),
             dtype=torch.long,
@@ -121,6 +146,14 @@ class MotionCommand(CommandTerm):
         self.body_indexes = torch.as_tensor(_value(body_indexes), dtype=torch.long, device=self.device)
 
         self.motion = self._load_motion()
+        if self.motion.time_step_total < 2:
+            raise ValueError(
+                f"Motion file '{self.cfg.motion_file}' needs at least two frames, got {self.motion.time_step_total}."
+            )
+        if not math.isclose(self.motion.fps * env.step_dt, 1.0, rel_tol=1e-5):
+            raise ValueError(
+                f"Motion file '{self.cfg.motion_file}' is {self.motion.fps:g} Hz, expected {1.0 / env.step_dt:g} Hz."
+            )
         self._align_motion_joints_to_robot()
         joint_indexes = self.robot.find_joints(self.cfg.joint_names, preserve_order=True)[0]
         self.joint_indexes = torch.as_tensor(_value(joint_indexes), dtype=torch.long, device=self.device)
@@ -137,6 +170,13 @@ class MotionCommand(CommandTerm):
             [self.cfg.adaptive_lambda**i for i in range(self.cfg.adaptive_kernel_size)], device=self.device
         )
         self.kernel = self.kernel / self.kernel.sum()
+        axes = ("x", "y", "z", "roll", "pitch", "yaw")
+        self.pose_bounds = torch.tensor(
+            [self.cfg.pose_range.get(axis, (0.0, 0.0)) for axis in axes], device=self.device, dtype=torch.float32
+        )
+        self.velocity_bounds = torch.tensor(
+            [self.cfg.velocity_range.get(axis, (0.0, 0.0)) for axis in axes], device=self.device, dtype=torch.float32
+        )
 
         self.metrics["error_anchor_pos"] = torch.zeros(self.num_envs, device=self.device)
         self.metrics["error_anchor_rot"] = torch.zeros(self.num_envs, device=self.device)
@@ -144,6 +184,8 @@ class MotionCommand(CommandTerm):
         self.metrics["error_anchor_ang_vel"] = torch.zeros(self.num_envs, device=self.device)
         self.metrics["error_body_pos"] = torch.zeros(self.num_envs, device=self.device)
         self.metrics["error_body_rot"] = torch.zeros(self.num_envs, device=self.device)
+        self.metrics["error_body_lin_vel"] = torch.zeros(self.num_envs, device=self.device)
+        self.metrics["error_body_ang_vel"] = torch.zeros(self.num_envs, device=self.device)
         self.metrics["error_joint_pos"] = torch.zeros(self.num_envs, device=self.device)
         self.metrics["error_joint_vel"] = torch.zeros(self.num_envs, device=self.device)
         self.metrics["sampling_entropy"] = torch.zeros(self.num_envs, device=self.device)
@@ -281,12 +323,13 @@ class MotionCommand(CommandTerm):
 
     def _adaptive_sampling(self, env_ids: Sequence[int]):
         episode_failed = self._env.termination_manager.terminated[env_ids]
-        if torch.any(episode_failed):
-            current_bin_index = torch.clamp(
-                (self.time_steps * self.bin_count) // max(self.motion.time_step_total, 1), 0, self.bin_count - 1
-            )
-            fail_bins = current_bin_index[env_ids][episode_failed]
-            self._current_bin_failed[:] = torch.bincount(fail_bins, minlength=self.bin_count)
+        current_bin_index = torch.clamp(
+            (self.time_steps * self.bin_count) // max(self.motion.time_step_total, 1), 0, self.bin_count - 1
+        )
+        fail_bins = current_bin_index[env_ids][episode_failed]
+        self._current_bin_failed.add_(
+            torch.bincount(fail_bins, minlength=self.bin_count).to(self._current_bin_failed.dtype)
+        )
 
         # Sample
         sampling_probabilities = self.bin_failed_count + self.cfg.adaptive_uniform_ratio / float(self.bin_count)
@@ -297,19 +340,24 @@ class MotionCommand(CommandTerm):
         )
         sampling_probabilities = torch.nn.functional.conv1d(sampling_probabilities, self.kernel.view(1, 1, -1)).view(-1)
 
-        sampling_probabilities = sampling_probabilities / sampling_probabilities.sum()
+        total_probability = sampling_probabilities.sum()
+        uniform_probabilities = torch.full_like(sampling_probabilities, 1.0 / self.bin_count)
+        sampling_probabilities = torch.where(
+            total_probability > 0, sampling_probabilities / total_probability, uniform_probabilities
+        )
 
-        sampled_bins = torch.multinomial(sampling_probabilities, len(env_ids), replacement=True)
+        count = len(env_ids)
+        sampled_bins = torch.multinomial(sampling_probabilities, count, replacement=True)
 
         self.time_steps[env_ids] = (
-            (sampled_bins + sample_uniform(0.0, 1.0, (len(env_ids),), device=self.device))
+            (sampled_bins + sample_uniform(0.0, 1.0, (count,), device=self.device))
             / self.bin_count
             * (self.motion.time_step_total - 1)
         ).long()
 
         # Metrics
         H = -(sampling_probabilities * (sampling_probabilities + 1e-12).log()).sum()
-        H_norm = H / math.log(self.bin_count)
+        H_norm = H / math.log(self.bin_count) if self.bin_count > 1 else torch.ones_like(H)
         pmax, imax = sampling_probabilities.max(dim=0)
         self.metrics["sampling_entropy"][:] = H_norm
         self.metrics["sampling_top1_prob"][:] = pmax
@@ -317,55 +365,55 @@ class MotionCommand(CommandTerm):
 
     def _resample_command(self, env_ids: Sequence[int]):
         if isinstance(env_ids, slice):
-            env_ids = torch.arange(self.num_envs, device=self.device)
+            env_ids = torch.arange(self.num_envs, device=self.device)[env_ids]
         if len(env_ids) == 0:
             return
         self._adaptive_sampling(env_ids)
 
-        root_pos = self.body_pos_w[:, 0].clone()
-        root_ori = self.body_quat_w[:, 0].clone()
-        root_lin_vel = self.body_lin_vel_w[:, 0].clone()
-        root_ang_vel = self.body_ang_vel_w[:, 0].clone()
+        root_pos = self.body_pos_w[env_ids, 0].clone()
+        root_ori = self.body_quat_w[env_ids, 0].clone()
+        root_lin_vel = self.body_lin_vel_w[env_ids, 0].clone()
+        root_ang_vel = self.body_ang_vel_w[env_ids, 0].clone()
 
-        range_list = [self.cfg.pose_range.get(key, (0.0, 0.0)) for key in ["x", "y", "z", "roll", "pitch", "yaw"]]
-        ranges = torch.tensor(range_list, device=self.device)
-        rand_samples = sample_uniform(ranges[:, 0], ranges[:, 1], (len(env_ids), 6), device=self.device)
-        root_pos[env_ids] += rand_samples[:, 0:3]
+        count = len(env_ids)
+        rand_samples = sample_uniform(self.pose_bounds[:, 0], self.pose_bounds[:, 1], (count, 6), device=self.device)
+        root_pos += rand_samples[:, 0:3]
         orientations_delta = quat_from_euler_xyz(rand_samples[:, 3], rand_samples[:, 4], rand_samples[:, 5])
-        root_ori[env_ids] = quat_mul(orientations_delta, root_ori[env_ids])
-        range_list = [self.cfg.velocity_range.get(key, (0.0, 0.0)) for key in ["x", "y", "z", "roll", "pitch", "yaw"]]
-        ranges = torch.tensor(range_list, device=self.device)
-        rand_samples = sample_uniform(ranges[:, 0], ranges[:, 1], (len(env_ids), 6), device=self.device)
-        root_lin_vel[env_ids] += rand_samples[:, :3]
-        root_ang_vel[env_ids] += rand_samples[:, 3:]
+        root_ori = quat_mul(orientations_delta, root_ori)
+        rand_samples = sample_uniform(
+            self.velocity_bounds[:, 0], self.velocity_bounds[:, 1], (count, 6), device=self.device
+        )
+        root_lin_vel += rand_samples[:, :3]
+        root_ang_vel += rand_samples[:, 3:]
 
-        joint_pos = self.joint_pos.clone()
-        joint_vel = self.joint_vel.clone()
+        joint_pos = self.joint_pos[env_ids].clone()
+        joint_vel = self.joint_vel[env_ids].clone()
 
         joint_pos += sample_uniform(*self.cfg.joint_position_range, joint_pos.shape, joint_pos.device)
         soft_joint_pos_limits = _value(self.robot.data.soft_joint_pos_limits)[env_ids]
-        joint_pos[env_ids] = torch.clip(
-            joint_pos[env_ids], soft_joint_pos_limits[:, :, 0], soft_joint_pos_limits[:, :, 1]
-        )
-        self.robot.write_joint_position_to_sim_index(position=joint_pos[env_ids], env_ids=env_ids)
-        self.robot.write_joint_velocity_to_sim_index(velocity=joint_vel[env_ids], env_ids=env_ids)
-        self.robot.write_root_link_pose_to_sim_index(
-            root_pose=torch.cat([root_pos[env_ids], root_ori[env_ids]], dim=-1), env_ids=env_ids
-        )
+        joint_pos = torch.clip(joint_pos, soft_joint_pos_limits[:, :, 0], soft_joint_pos_limits[:, :, 1])
+        self.robot.write_joint_position_to_sim_index(position=joint_pos, env_ids=env_ids)
+        self.robot.write_joint_velocity_to_sim_index(velocity=joint_vel, env_ids=env_ids)
+        self.robot.write_root_link_pose_to_sim_index(root_pose=torch.cat([root_pos, root_ori], dim=-1), env_ids=env_ids)
         self.robot.write_root_link_velocity_to_sim_index(
-            root_velocity=torch.cat([root_lin_vel[env_ids], root_ang_vel[env_ids]], dim=-1), env_ids=env_ids
+            root_velocity=torch.cat([root_lin_vel, root_ang_vel], dim=-1), env_ids=env_ids
         )
 
+        # Reset 路径不会执行 CommandManager.compute，需要在这里刷新相对参考姿态，
+        # 否则首步奖励和 ee_body_pos 终止条件会使用旧的或全零的参考。
+        reference_pos, reference_quat = self.aligned_body_poses()
+        self.body_pos_relative_w[env_ids] = reference_pos[env_ids]
+        self.body_quat_relative_w[env_ids] = reference_quat[env_ids]
+
     def _update_command(self):
-        self.time_steps += 1
+        # 刚在同一控制步内 reset 的环境保持采样帧，否则其余环境推进一帧。
+        self.time_steps += (self._env.episode_length_buf > 0).to(self.time_steps.dtype)
         env_ids = torch.where(self.time_steps >= self.motion.time_step_total)[0]
         self._resample_command(env_ids)
 
         self.body_pos_relative_w, self.body_quat_relative_w = self.aligned_body_poses()
 
-        self.bin_failed_count = (
-            self.cfg.adaptive_alpha * self._current_bin_failed + (1 - self.cfg.adaptive_alpha) * self.bin_failed_count
-        )
+        self.bin_failed_count.lerp_(self._current_bin_failed, self.cfg.adaptive_alpha)
         self._current_bin_failed.zero_()
 
     def aligned_body_poses(self) -> tuple[torch.Tensor, torch.Tensor]:

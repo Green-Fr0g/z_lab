@@ -94,7 +94,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--visual",
         choices=("newton_gl", "newton_rtx", "kit", "rerun", "viser", "none"),
-        default="none",
+        default=None,
         help="Visualizer backend. Defaults to headless conversion.",
     )
     parser.add_argument("--headless", action="store_true", help=argparse.SUPPRESS)
@@ -102,6 +102,10 @@ def parse_args() -> argparse.Namespace:
     args = parser.parse_args()
     if args.headless:
         args.visual = "none"
+    if args.visual is not None:
+        args.visualizer = [] if args.visual == "none" else [args.visual]
+    elif args.visualizer is None:
+        args.visualizer = []
     return args
 
 
@@ -248,6 +252,8 @@ def main() -> None:
             for index, _, output_path, action_name in jobs:
                 _print_line(f"[{index:02d}/{len(motion_cfg.csv_paths):02d}] PLAN {action_name} -> {output_path.name}")
         _print_line(f"[DONE] planned={planned} | skipped={skipped} | missing={missing}")
+        if missing > 0:
+            raise SystemExit(1)
         return
 
     if not jobs:
@@ -257,7 +263,6 @@ def main() -> None:
         return
 
     robot_cfg = _get_robot_asset(motion_cfg.robot_name)
-    args.visualizer = [] if args.visual == "none" else [args.visual]
     sim_cfg = sim_utils.SimulationCfg(device=args.device, dt=1.0 / args.output_fps)
     sim_cfg.physics = PhysicsCfg()
     with launch_simulation(sim_cfg, args) as physics_cfg:

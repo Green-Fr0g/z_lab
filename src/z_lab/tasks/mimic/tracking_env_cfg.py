@@ -61,7 +61,11 @@ class MimicSceneCfg(InteractiveSceneCfg):
         spawn=sim_utils.DomeLightCfg(color=(0.13, 0.13, 0.13), intensity=1000.0),
     )
     contact_forces = ContactSensorCfg(
-        prim_path="{ENV_REGEX_NS}/Robot/.*", history_length=3, track_air_time=True, force_threshold=10.0, debug_vis=True
+        prim_path="{ENV_REGEX_NS}/Robot/.*",
+        history_length=4,
+        track_air_time=True,
+        force_threshold=10.0,
+        debug_vis=False,
     )
 
 
@@ -310,7 +314,7 @@ class TerminationsCfg:
         params={
             "command_name": "motion",
             "threshold": 0.25,
-            "body_names": [".*"],
+            "body_names": None,
         },
     )
 
@@ -329,7 +333,7 @@ class CurriculumCfg:
 
 @configclass
 class TrackingEnvCfg(ManagerBasedRLEnvCfg):
-    """Configuration for the locomotion velocity-tracking environment."""
+    """Base configuration for full-body motion-mimic tasks."""
 
     # Scene settings
     scene: MimicSceneCfg = MimicSceneCfg(num_envs=4096, env_spacing=2.5)

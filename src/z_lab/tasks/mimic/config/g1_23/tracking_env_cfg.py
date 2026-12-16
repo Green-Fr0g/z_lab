@@ -40,6 +40,7 @@ class G1_23DOFMimicEnvCfg(TrackingEnvCfg):
         self.commands.motion.body_names = self.body_names
         self.commands.motion.joint_names = self.joint_names
         self.events.add_joint_default_pos.params["asset_cfg"].joint_names = self.joint_names
+        self.rewards.joint_limit.params["asset_cfg"].joint_names = self.joint_names
 
         self.observations.policy.joint_pos.params["asset_cfg"].joint_names = self.joint_names
         self.observations.policy.joint_vel.params["asset_cfg"].joint_names = self.joint_names

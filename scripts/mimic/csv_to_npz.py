@@ -47,8 +47,8 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--visual",
         choices=("newton_gl", "newton_rtx", "kit", "rerun", "viser", "none"),
-        default="none",
-        help="Visualizer backend. Defaults to the Newton GL window; use 'none' for headless replay.",
+        default=None,
+        help="Visualizer backend. Defaults to headless conversion; use 'newton_gl' for viewing.",
     )
     parser.add_argument("--output_name", type=str, required=True, help="The name of the motion npz file.")
     parser.add_argument("--output_fps", type=int, default=50, help="The fps of the output motion.")
@@ -72,7 +72,10 @@ def _build_parser() -> argparse.ArgumentParser:
 def parse_args() -> argparse.Namespace:
     """Parse command-line arguments for single-file conversion."""
     args = _build_parser().parse_args()
-    args.visualizer = [] if args.visual == "none" else [args.visual]
+    if args.visual is not None:
+        args.visualizer = [] if args.visual == "none" else [args.visual]
+    elif args.visualizer is None:
+        args.visualizer = []
     return args
 
 
@@ -284,6 +287,8 @@ def run_simulator(
     robot = scene["robot"]
     if root_link_name not in robot.body_names:
         raise ValueError(f"root_link_name '{root_link_name}' not found in robot bodies: {robot.body_names}")
+    if root_link_name != robot.body_names[0]:
+        raise ValueError(f"root_link_name '{root_link_name}' does not match robot root link '{robot.body_names[0]}'.")
 
     robot_joint_indexes, matched_joint_names = robot.find_joints(csv_joint_names, preserve_order=True)
     if matched_joint_names != csv_joint_names:

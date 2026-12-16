@@ -4,8 +4,6 @@ from typing import TYPE_CHECKING
 
 import torch
 
-from isaaclab.managers import SceneEntityCfg
-from isaaclab.sensors import ContactSensor
 from isaaclab.utils.math import quat_error_magnitude
 
 from z_lab.tasks.mimic.mdp.commands import MotionCommand
@@ -15,7 +13,14 @@ if TYPE_CHECKING:
 
 
 def _get_body_indexes(command: MotionCommand, body_names: list[str] | None) -> list[int]:
-    return [i for i, name in enumerate(command.cfg.body_names) if (body_names is None) or (name in body_names)]
+    if body_names is None:
+        return list(range(len(command.cfg.body_names)))
+    missing = [name for name in body_names if name not in command.cfg.body_names]
+    if missing:
+        raise ValueError(
+            f"Body names {missing} are not tracked by the command. Available bodies: {command.cfg.body_names}."
+        )
+    return [i for i, name in enumerate(command.cfg.body_names) if name in body_names]
 
 
 def motion_global_anchor_position_error_exp(env: ManagerBasedRLEnv, command_name: str, std: float) -> torch.Tensor:
@@ -73,11 +78,3 @@ def motion_global_body_angular_velocity_error_exp(
         torch.square(command.body_ang_vel_w[:, body_indexes] - command.robot_body_ang_vel_w[:, body_indexes]), dim=-1
     )
     return torch.exp(-error.mean(-1) / std**2)
-
-
-def feet_contact_time(env: ManagerBasedRLEnv, sensor_cfg: SceneEntityCfg, threshold: float) -> torch.Tensor:
-    contact_sensor: ContactSensor = env.scene.sensors[sensor_cfg.name]
-    first_air = contact_sensor.compute_first_air(env.step_dt, env.physics_dt)[:, sensor_cfg.body_ids]
-    last_contact_time = contact_sensor.data.last_contact_time[:, sensor_cfg.body_ids]
-    reward = torch.sum((last_contact_time < threshold) * first_air, dim=-1)
-    return reward
