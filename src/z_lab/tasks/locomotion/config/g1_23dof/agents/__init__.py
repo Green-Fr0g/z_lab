@@ -1,1 +1,1 @@
-from .rsl_rl_ppo_cfg import BasePPORunnerCfg
+from .rsl_rl_ppo_cfg import G1_23LocomotionPPORunnerCfg

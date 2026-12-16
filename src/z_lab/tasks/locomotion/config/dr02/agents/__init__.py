@@ -1,1 +1,1 @@
-from .rsl_rl_ppo_cfg import DR02LocomtionPPORunnerCfg
+from .rsl_rl_ppo_cfg import DR02LocomotionPPORunnerCfg
