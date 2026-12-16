@@ -4518,7 +4518,7 @@ wheels = [
 [[package]]
 name = "rsl-rl-lib"
 version = "5.5.1"
-source = { editable = "src/rsl_rl" }
+source = { editable = "src/algorithms/rsl_rl" }
 dependencies = [
     { name = "gitpython" },
     { name = "numpy" },
@@ -5727,10 +5727,10 @@ requires-dist = [
     { name = "isaaclab", extras = ["viser"], marker = "extra == 'viser'", specifier = "==3.0.0" },
     { name = "isaaclab", extras = ["wandb"], marker = "extra == 'wandb'", specifier = "==3.0.0" },
     { name = "rl-games", marker = "extra == 'rl-games'", git = "https://github.com/isaac-sim/rl_games.git?rev=5cf4f9ff07e9a01bbefd167cf19b6804b294b51c" },
-    { name = "rsl-rl-lib", editable = "src/rsl_rl" },
+    { name = "rsl-rl-lib", editable = "src/algorithms/rsl_rl" },
     { name = "standard-distutils", marker = "extra == 'rl-games'" },
-    { name = "z-lab-superamp", marker = "extra == 'superamp'", editable = "src/superamp" },
-    { name = "z-lab-supermimic", marker = "extra == 'supermimic'", editable = "src/supermimic" },
+    { name = "z-lab-superamp", marker = "extra == 'superamp'", editable = "src/algorithms/superamp" },
+    { name = "z-lab-supermimic", marker = "extra == 'supermimic'", editable = "src/algorithms/supermimic" },
 ]
 provides-extras = ["all", "dev", "importers", "isaacsim", "leapp", "mimic", "superamp", "supermimic", "ov", "ovphysx", "ovrtx", "rerun", "rl-games", "rlinf", "rsl-rl", "sb3", "skrl", "teleop", "test", "tetrahedralization", "torchrl", "video", "viser", "wandb"]
 
@@ -5745,7 +5745,7 @@ dev = [
 [[package]]
 name = "z-lab-superamp"
 version = "0.1.0"
-source = { editable = "src/superamp" }
+source = { editable = "src/algorithms/superamp" }
 dependencies = [
     { name = "isaaclab" },
     { name = "numpy" },
@@ -5772,7 +5772,7 @@ requires-dist = [
 [[package]]
 name = "z-lab-supermimic"
 version = "0.1.0"
-source = { editable = "src/supermimic" }
+source = { editable = "src/algorithms/supermimic" }
 dependencies = [
     { name = "onnx" },
     { name = "rsl-rl-lib" },

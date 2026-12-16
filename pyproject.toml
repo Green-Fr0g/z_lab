@@ -89,12 +89,12 @@ override-dependencies = [
 "ovphysx" = { index = "pypi-public" }
 "ovrtx" = { index = "pypi-public" }
 "ovstage" = { index = "pypi-public" }
-"z-lab-superamp" = { path = "src/superamp", editable = true }
-"z-lab-supermimic" = { path = "src/supermimic", editable = true }
+"z-lab-superamp" = { path = "src/algorithms/superamp", editable = true }
+"z-lab-supermimic" = { path = "src/algorithms/supermimic", editable = true }
 "torch" = { index = "pytorch-cu130" }
 "torchaudio" = { index = "pytorch-cu130" }
 "torchvision" = { index = "pytorch-cu130" }
-"rsl-rl-lib" = { path = "src/rsl_rl", editable = true }
+"rsl-rl-lib" = { path = "src/algorithms/rsl_rl", editable = true }
 
 [tool.hatch.metadata]
 allow-direct-references = true
@@ -113,7 +113,7 @@ dev-mode-dirs = ["src"]
 [tool.ruff]
 line-length = 120
 target-version = "py312"
-extend-exclude = ["src/rsl_rl"]
+extend-exclude = ["src/algorithms/rsl_rl"]
 force-exclude = true
 
 [tool.ruff.lint]

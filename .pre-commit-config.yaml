@@ -3,8 +3,8 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-# RSL-RL maintains its own checks in src/rsl_rl/.pre-commit-config.yaml.
-exclude: ^src/rsl_rl/
+# RSL-RL maintains its own checks in src/algorithms/rsl_rl/.pre-commit-config.yaml.
+exclude: ^src/algorithms/rsl_rl/
 
 repos:
   - repo: https://github.com/astral-sh/ruff-pre-commit

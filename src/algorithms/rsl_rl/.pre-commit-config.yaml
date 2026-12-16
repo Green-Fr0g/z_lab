@@ -1,5 +1,5 @@
-# Run from the z_lab Git repository using --config src/rsl_rl/.pre-commit-config.yaml.
-files: ^src/rsl_rl/
+# Run from the z_lab Git repository using --config src/algorithms/rsl_rl/.pre-commit-config.yaml.
+files: ^src/algorithms/rsl_rl/
 
 repos:
   - repo: https://github.com/astral-sh/ruff-pre-commit
@@ -31,4 +31,4 @@ repos:
         args:
           # - --remove-header    # Remove existing license headers. Useful when updating license.
           - --license-filepath
-          - src/rsl_rl/.github/LICENSE_HEADER.txt
+          - src/algorithms/rsl_rl/.github/LICENSE_HEADER.txt

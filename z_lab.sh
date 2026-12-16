@@ -26,7 +26,7 @@ install_rsl_rl() {
     [[ -x "${Z_LAB_PATH}/.venv/bin/python" ]] || die "项目虚拟环境不存在，请先执行 ./z_lab.sh -i。"
 
     echo "[信息] 安装本地 rsl_rl（editable，5.5.1 + AMP）。"
-    uv pip install --python "${Z_LAB_PATH}/.venv/bin/python" --no-deps --editable "${Z_LAB_PATH}/src/rsl_rl"
+    uv pip install --python "${Z_LAB_PATH}/.venv/bin/python" --no-deps --editable "${Z_LAB_PATH}/src/algorithms/rsl_rl"
     "${Z_LAB_PATH}/.venv/bin/python" - <<'PY'
 from importlib.metadata import version
 

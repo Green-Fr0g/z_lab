@@ -104,12 +104,14 @@ uv run tensorboard --logdir logs
 │       ├── amp/{g1,g1_23,dr02}/
 │       ├── config/
 │       └── motion_tracking/{g1,g1_23,dr02}/
-└── src/z_lab/
-    ├── assets/robots/{g1.py,g1_23.py,dr02.py}
-    └── tasks/locomotion/
-        ├── locomotion_env_cfg.py
-        ├── mdp/
-        └── config/{g1,g1_23dof,dr02}/
+└── src/
+    ├── algorithms/{rsl_rl,superamp,supermimic}/
+    └── z_lab/
+        ├── assets/robots/{g1.py,g1_23.py,dr02.py}
+        └── tasks/locomotion/
+            ├── locomotion_env_cfg.py
+            ├── mdp/
+            └── config/{g1,g1_23dof,dr02}/
 ```
 
 AMP 任务和机器人专用配置位于 `src/z_lab/tasks/amp/config/{g1,g1_23,dr02}`。生成的 AMP 参考动作 NPZ 保存在 `assets/motions/amp/<机器人>/npz/`，由 Git 忽略。Mimic 和 SuperMimic 的参考动作位于 `assets/motions/motion_tracking/<机器人>/`。AMP 任务默认使用 `newton_mjwarp`，训练时可通过 `physics=<预设名称>` 选择其他已注册物理后端。
