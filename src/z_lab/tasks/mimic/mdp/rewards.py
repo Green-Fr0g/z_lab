@@ -78,3 +78,12 @@ def motion_global_body_angular_velocity_error_exp(
         torch.square(command.body_ang_vel_w[:, body_indexes] - command.robot_body_ang_vel_w[:, body_indexes]), dim=-1
     )
     return torch.exp(-error.mean(-1) / std**2)
+
+
+def self_collision_cost(env: ManagerBasedRLEnv, force_threshold: float) -> torch.Tensor:
+    """Count physics steps with at least one above-threshold robot self-contact pair."""
+    force_matrix = env.scene.sensors["contact_forces"].data.force_matrix_w_history
+    if force_matrix is None:
+        raise ValueError("Contact sensor 'contact_forces' requires filter_prim_paths_expr for self-collision cost.")
+    forces = force_matrix.torch
+    return (forces.norm(dim=-1) > force_threshold).any(dim=(2, 3)).float().sum(-1)

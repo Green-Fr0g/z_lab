@@ -65,6 +65,7 @@ class MimicSceneCfg(InteractiveSceneCfg):
         history_length=4,
         track_air_time=True,
         force_threshold=10.0,
+        filter_prim_paths_expr=["{ENV_REGEX_NS}/Robot/.*"],
         debug_vis=False,
     )
 
@@ -283,16 +284,10 @@ class RewardsCfg:
         params={"asset_cfg": SceneEntityCfg("robot", joint_names=[".*"])},
     )
 
-    undesired_contacts = RewTerm(
-        func=mdp.undesired_contacts,
+    self_collisions = RewTerm(
+        func=mdp.self_collision_cost,
         weight=0.0,
-        params={
-            "sensor_cfg": SceneEntityCfg(
-                "contact_forces",
-                body_names=[".*"],
-            ),
-            "threshold": 1.0,
-        },
+        params={"force_threshold": 10.0},
     )
 
 
@@ -366,9 +361,13 @@ class TrackingEnvCfg(ManagerBasedRLEnvCfg):
     def play_mode(self):
         super().play_mode()
 
-        # 播放时关闭随机推力事件
+        # 播放时关闭随机推力事件，并从动作起始帧确定性回放
         self.events.physics_material = None
         self.events.add_joint_default_pos = None
         self.events.push_robot = None
+        self.commands.motion.sampling_mode = "start"
+        self.commands.motion.pose_range = {}
+        self.commands.motion.velocity_range = {}
+        self.commands.motion.joint_position_range = (0.0, 0.0)
 
         self.scene.num_envs = 4

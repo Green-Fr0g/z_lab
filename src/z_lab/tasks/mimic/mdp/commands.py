@@ -7,8 +7,9 @@
 
 自适应采样参数：`adaptive_kernel_size` 是失败分布平滑核窗口，`adaptive_lambda`
 是核权重衰减率，`adaptive_uniform_ratio` 是均匀探索比例，`adaptive_alpha` 是
-失败统计的指数移动平均系数。可参考 `tasks/mimic/tracking_env_cfg.py` 中的完整
-`MotionCommandCfg` 配置示例。
+失败统计的指数移动平均系数。`sampling_mode` 支持 `adaptive`（按失败分布自适应
+采样）、`uniform`（全帧均匀采样）和 `start`（固定从第 0 帧开始）。可参考
+`tasks/mimic/tracking_env_cfg.py` 中的完整 `MotionCommandCfg` 配置示例。
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ import math
 import os
 from collections.abc import Sequence
 from dataclasses import MISSING
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import numpy as np
 import torch
@@ -98,11 +99,15 @@ class MotionLoader:
             self.motion_body_names = requested_body_names
         if not requested_body_names:
             raise ValueError(f"At least one body name is required, got: {requested_body_names}")
-        if self.root_link_name is not None and requested_body_names[0] != self.root_link_name:
-            raise ValueError(
-                f"Motion file '{motion_file}' root link is '{self.root_link_name}', "
-                f"but the first requested body is '{requested_body_names[0]}'."
-            )
+        if self.root_link_name is not None:
+            if self.root_link_name not in requested_body_names:
+                raise ValueError(
+                    f"Motion file '{motion_file}' root link '{self.root_link_name}' "
+                    f"was not requested in body_names: {requested_body_names}"
+                )
+            self.root_body_index = requested_body_names.index(self.root_link_name)
+        else:
+            self.root_body_index = 0
         self._body_indexes = torch.tensor(
             _index_by_names(self.motion_body_names, requested_body_names, "body"),
             dtype=torch.long,
@@ -321,15 +326,26 @@ class MotionCommand(CommandTerm):
         self.metrics["error_joint_pos"] = torch.norm(self.joint_pos - self.robot_joint_pos, dim=-1)
         self.metrics["error_joint_vel"] = torch.norm(self.joint_vel - self.robot_joint_vel, dim=-1)
 
+    def _start_sampling(self, env_ids: Sequence[int]):
+        self.time_steps[env_ids] = 0
+        self.metrics["sampling_entropy"][:] = 0.0
+        self.metrics["sampling_top1_prob"][:] = 1.0
+        self.metrics["sampling_top1_bin"][:] = 0.0
+
+    def _uniform_sampling(self, env_ids: Sequence[int]):
+        self.time_steps[env_ids] = torch.randint(0, self.motion.time_step_total, (len(env_ids),), device=self.device)
+        self.metrics["sampling_entropy"][:] = 1.0
+        self.metrics["sampling_top1_prob"][:] = 1.0 / self.bin_count
+        self.metrics["sampling_top1_bin"][:] = 0.5
+
     def _adaptive_sampling(self, env_ids: Sequence[int]):
         episode_failed = self._env.termination_manager.terminated[env_ids]
-        current_bin_index = torch.clamp(
-            (self.time_steps * self.bin_count) // max(self.motion.time_step_total, 1), 0, self.bin_count - 1
-        )
-        fail_bins = current_bin_index[env_ids][episode_failed]
-        self._current_bin_failed.add_(
-            torch.bincount(fail_bins, minlength=self.bin_count).to(self._current_bin_failed.dtype)
-        )
+        if torch.any(episode_failed):
+            current_bin_index = torch.clamp(
+                (self.time_steps * self.bin_count) // max(self.motion.time_step_total, 1), 0, self.bin_count - 1
+            )
+            fail_bins = current_bin_index[env_ids][episode_failed]
+            self._current_bin_failed[:] = torch.bincount(fail_bins, minlength=self.bin_count)
 
         # Sample
         sampling_probabilities = self.bin_failed_count + self.cfg.adaptive_uniform_ratio / float(self.bin_count)
@@ -368,12 +384,20 @@ class MotionCommand(CommandTerm):
             env_ids = torch.arange(self.num_envs, device=self.device)[env_ids]
         if len(env_ids) == 0:
             return
-        self._adaptive_sampling(env_ids)
+        if self.cfg.sampling_mode == "adaptive":
+            self._adaptive_sampling(env_ids)
+        elif self.cfg.sampling_mode == "uniform":
+            self._uniform_sampling(env_ids)
+        elif self.cfg.sampling_mode == "start":
+            self._start_sampling(env_ids)
+        else:
+            raise ValueError(f"Unsupported motion sampling mode: '{self.cfg.sampling_mode}'.")
 
-        root_pos = self.body_pos_w[env_ids, 0].clone()
-        root_ori = self.body_quat_w[env_ids, 0].clone()
-        root_lin_vel = self.body_lin_vel_w[env_ids, 0].clone()
-        root_ang_vel = self.body_ang_vel_w[env_ids, 0].clone()
+        root_index = self.motion.root_body_index
+        root_pos = self.body_pos_w[env_ids, root_index].clone()
+        root_ori = self.body_quat_w[env_ids, root_index].clone()
+        root_lin_vel = self.body_lin_vel_w[env_ids, root_index].clone()
+        root_ang_vel = self.body_ang_vel_w[env_ids, root_index].clone()
 
         count = len(env_ids)
         rand_samples = sample_uniform(self.pose_bounds[:, 0], self.pose_bounds[:, 1], (count, 6), device=self.device)
@@ -413,7 +437,8 @@ class MotionCommand(CommandTerm):
 
         self.body_pos_relative_w, self.body_quat_relative_w = self.aligned_body_poses()
 
-        self.bin_failed_count.lerp_(self._current_bin_failed, self.cfg.adaptive_alpha)
+        if self.cfg.sampling_mode == "adaptive":
+            self.bin_failed_count.lerp_(self._current_bin_failed, self.cfg.adaptive_alpha)
         self._current_bin_failed.zero_()
 
     def aligned_body_poses(self) -> tuple[torch.Tensor, torch.Tensor]:
@@ -503,6 +528,8 @@ class MotionCommandCfg(CommandTermCfg):
     velocity_range: dict[str, tuple[float, float]] = {}
 
     joint_position_range: tuple[float, float] = (-0.52, 0.52)
+    sampling_mode: Literal["adaptive", "uniform", "start"] = "adaptive"
+    """参考帧采样方式：adaptive 按失败分布采样，uniform 全帧均匀采样，start 从第 0 帧开始。"""
 
     adaptive_kernel_size: int = 1
     adaptive_lambda: float = 0.8

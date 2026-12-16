@@ -287,8 +287,6 @@ def run_simulator(
     robot = scene["robot"]
     if root_link_name not in robot.body_names:
         raise ValueError(f"root_link_name '{root_link_name}' not found in robot bodies: {robot.body_names}")
-    if root_link_name != robot.body_names[0]:
-        raise ValueError(f"root_link_name '{root_link_name}' does not match robot root link '{robot.body_names[0]}'.")
 
     robot_joint_indexes, matched_joint_names = robot.find_joints(csv_joint_names, preserve_order=True)
     if matched_joint_names != csv_joint_names:

@@ -184,10 +184,6 @@ def main() -> None:
             raise ValueError(
                 f"root_link_name '{motion.root_link_name}' is not present in the robot bodies: {robot.body_names}"
             )
-        if motion.root_link_name != robot.body_names[0]:
-            raise ValueError(
-                f"Motion root link '{motion.root_link_name}' does not match robot root link '{robot.body_names[0]}'."
-            )
         root_index = motion.get_body_index([motion.root_link_name])[0]
         joint_ids, matched_joint_names = robot.find_joints(motion.dof_names, preserve_order=True)
         if matched_joint_names != motion.dof_names:

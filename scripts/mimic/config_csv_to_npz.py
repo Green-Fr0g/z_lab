@@ -241,8 +241,7 @@ def main() -> None:
 
         if not csv_path.is_file():
             missing += 1
-            if not args.dry_run:
-                _print_line(f"[{index:02d}/{len(motion_cfg.csv_paths):02d}] FAIL {action_name} | input missing")
+            _print_line(f"[{index:02d}/{len(motion_cfg.csv_paths):02d}] MISSING {action_name} | {csv_path}")
             continue
         jobs.append((index, csv_path, output_path, action_name))
 
@@ -252,14 +251,10 @@ def main() -> None:
             for index, _, output_path, action_name in jobs:
                 _print_line(f"[{index:02d}/{len(motion_cfg.csv_paths):02d}] PLAN {action_name} -> {output_path.name}")
         _print_line(f"[DONE] planned={planned} | skipped={skipped} | missing={missing}")
-        if missing > 0:
-            raise SystemExit(1)
         return
 
     if not jobs:
         _print_line(f"[DONE] generated=0 | skipped={skipped} | missing={missing} | failed=0")
-        if missing > 0:
-            raise SystemExit(1)
         return
 
     robot_cfg = _get_robot_asset(motion_cfg.robot_name)
@@ -297,7 +292,7 @@ def main() -> None:
             converted += 1
 
     _print_line(f"[DONE] generated={converted} | skipped={skipped} | missing={missing} | failed={failed}")
-    if failed > 0 or missing > 0:
+    if failed > 0:
         raise SystemExit(1)
 
 

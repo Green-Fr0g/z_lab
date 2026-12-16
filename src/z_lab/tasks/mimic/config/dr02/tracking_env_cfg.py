@@ -55,11 +55,7 @@ class DR02MimicEnvCfg(TrackingEnvCfg):
         self.rewards.motion_body_ang_vel.weight = 1.0
         self.rewards.action_rate_l2.weight = -0.1
         self.rewards.joint_limit.weight = -10.0
-        self.rewards.undesired_contacts.weight = -0.1
-
-        self.rewards.undesired_contacts.params["sensor_cfg"].body_names = [
-            r"^(?!.*ankle_x_link$)(?!.*wrist_y_link$).+$"
-        ]
+        self.rewards.self_collisions.weight = -1.0
         self.terminations.ee_body_pos.params["body_names"] = self.limb_end_body_names
 
 
