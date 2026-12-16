@@ -1,9 +1,8 @@
 """Flat velocity-conditioned AMP locomotion for G1 29-DOF."""
 
-from pathlib import Path
-
 from isaaclab.utils import configclass
 
+from z_lab.assets import Z_LAB_ASSETS_DIR
 from z_lab.assets.robots.g1 import (
     G1_ACTION_SCALE,
     G1_AMP_DOF_ORDER,
@@ -14,7 +13,7 @@ from z_lab.assets.robots.g1 import (
 )
 from z_lab.tasks.amp.amp_env_cfg import AmpEnvCfg
 
-MOTION_DIR = Path(__file__).resolve().parent / "motions"
+MOTION_DIR = Z_LAB_ASSETS_DIR / "motions" / "amp" / "g1" / "npz"
 RECOVERY_CLIP_NAME = "fallAndGetUp1_subject1_frames409_1948_g1"
 
 

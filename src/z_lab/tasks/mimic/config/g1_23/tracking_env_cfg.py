@@ -1,9 +1,8 @@
 """G1 23-DOF motion-mimic environment configuration."""
 
-from pathlib import Path
-
 from isaaclab.utils import configclass
 
+from z_lab.assets import Z_LAB_ASSETS_DIR
 from z_lab.assets.robots.g1_23 import (
     G1_23DOF_ANCHOR_LINK_NAME,
     G1_23DOF_DOF_ORDER,
@@ -13,7 +12,7 @@ from z_lab.assets.robots.g1_23 import (
 )
 from z_lab.tasks.mimic.tracking_env_cfg import TrackingEnvCfg
 
-MOTION_FILE = Path(__file__).resolve().parent / "motions" / "dance.npz"
+MOTION_FILE = Z_LAB_ASSETS_DIR / "motions" / "motion_tracking" / "g1_23" / "dance.npz"
 
 
 @configclass

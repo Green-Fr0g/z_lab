@@ -1,9 +1,8 @@
 """G1_23 environment settings for the AMP_mjlab flat locomotion task."""
 
-from pathlib import Path
-
 from isaaclab.utils import configclass
 
+from z_lab.assets import Z_LAB_ASSETS_DIR
 from z_lab.assets.robots.g1_23 import (
     G1_23DOF_ACTION_SCALE,
     G1_23DOF_AMP_DOF_ORDER,
@@ -14,7 +13,7 @@ from z_lab.assets.robots.g1_23 import (
 )
 from z_lab.tasks.amp.amp_env_cfg import AmpEnvCfg
 
-MOTION_DIR = Path(__file__).resolve().parent / "motions"
+MOTION_DIR = Z_LAB_ASSETS_DIR / "motions" / "amp" / "g1_23" / "npz"
 RECOVERY_CLIP_NAME = "fallAndGetUp1_subject1_frames409_1948"
 
 

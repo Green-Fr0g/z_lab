@@ -1,9 +1,8 @@
 """DR02 motion-mimic environment configuration."""
 
-from pathlib import Path
-
 from isaaclab.utils import configclass
 
+from z_lab.assets import Z_LAB_ASSETS_DIR
 from z_lab.assets.robots.dr02 import (
     DR02_ACTION_SCALE,
     DR02_ANCHOR_LINK_NAME,
@@ -13,7 +12,7 @@ from z_lab.assets.robots.dr02 import (
 )
 from z_lab.tasks.mimic.tracking_env_cfg import TrackingEnvCfg
 
-MOTION_FILE = Path(__file__).resolve().parent / "motions" / "dance.npz"
+MOTION_FILE = Z_LAB_ASSETS_DIR / "motions" / "motion_tracking" / "dr02" / "dance.npz"
 
 
 @configclass

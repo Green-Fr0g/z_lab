@@ -12,7 +12,7 @@ logs/
 outputs/
 videos/
 wandb/
-src/z_lab/tasks/amp/config/*/motions/*.npz
+/assets/motions/amp/*/npz/*.npz
 
 
 .vscode/

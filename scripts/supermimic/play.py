@@ -32,6 +32,7 @@ from isaaclab.managers import EventTermCfg
 from isaaclab.markers import VisualizationMarkers, VisualizationMarkersCfg
 from isaaclab.sim import PreviewSurfaceCfg, UsdFileCfg
 
+from z_lab.assets import Z_LAB_ASSETS_DIR
 from z_lab.tasks.locomotion.locomotion_env_cfg import TerminationsCfg as LocomotionTerminationsCfg
 from z_lab.tasks.supermimic.tracking_env_cfg import SuperMimicGenCoordEnvCfg
 
@@ -105,11 +106,28 @@ def build_actor(env: ManagerBasedRLEnv, checkpoint: dict, task_encoder: str) -> 
     return actor.eval()
 
 
+def _resolve_saved_motion_path(motion_file: str) -> str:
+    """Resolve a checkpoint's motion path after the asset directory move."""
+    path = Path(motion_file)
+    if path.is_file():
+        return motion_file
+    match path.parts[-8:]:
+        case ("src", "z_lab", "tasks", "mimic" | "supermimic", "config", robot, "motions", filename):
+            relocated_path = Z_LAB_ASSETS_DIR / "motions" / "motion_tracking" / robot / filename
+            if relocated_path.is_file():
+                return str(relocated_path)
+    return motion_file
+
+
 def configure_motion_playback(env_cfg: SuperMimicGenCoordEnvCfg, motion_file: Path | None, snapshot: dict) -> None:
     """Use the full reference clip as the Motion episode."""
     training_motion = snapshot.get("commands", {}).get("motion", {}).get("motion_file")
     if motion_file is None and training_motion is not None:
-        env_cfg.commands.motion.motion_file = training_motion
+        env_cfg.commands.motion.motion_file = (
+            [_resolve_saved_motion_path(path) for path in training_motion]
+            if isinstance(training_motion, list)
+            else _resolve_saved_motion_path(training_motion)
+        )
     env_cfg.commands.motion.debug_vis = False
     env_cfg.terminations.time_out = None
     env_cfg.terminations.anchor_pos = None

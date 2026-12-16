@@ -97,28 +97,28 @@ uv run tensorboard --logdir logs
 任务代码位于 `src/z_lab/tasks`。locomotion 任务的公共环境配置在 `locomotion_env_cfg.py` 中，公共 MDP 项位于 `mdp` 目录。三个机器人分别拥有独立的环境注册、机器人场景和 RSL-RL 配置：
 
 ```text
-src/z_lab/
+.
 ├── assets/
-│   ├── data/
-│   │   ├── models/{g1,g1_23,dr02}/*.usd
-│   │   └── motions/config/*.yaml
-│   └── robots/{g1.py,g1_23.py,dr02.py}
-└── tasks/locomotion/
-    ├── locomotion_env_cfg.py
-    ├── mdp/
-    └── config/
-        ├── g1/
-        ├── g1_23dof/
-        └── dr02/
+│   ├── models/{g1,g1_23,dr02}/
+│   └── motions/
+│       ├── amp/{g1,g1_23,dr02}/
+│       ├── config/
+│       └── motion_tracking/{g1,g1_23,dr02}/
+└── src/z_lab/
+    ├── assets/robots/{g1.py,g1_23.py,dr02.py}
+    └── tasks/locomotion/
+        ├── locomotion_env_cfg.py
+        ├── mdp/
+        └── config/{g1,g1_23dof,dr02}/
 ```
 
-AMP 任务和机器人专用配置位于 `src/z_lab/tasks/amp/config/{g1,g1_23,dr02}`，对应的参考动作 NPZ 保存在各自的 `motions` 目录中。AMP 任务默认使用 `newton_mjwarp`；训练时可通过 `physics=<预设名称>` 选择其他已注册物理后端。
+AMP 任务和机器人专用配置位于 `src/z_lab/tasks/amp/config/{g1,g1_23,dr02}`。生成的 AMP 参考动作 NPZ 保存在 `assets/motions/amp/<机器人>/npz/`，由 Git 忽略。Mimic 和 SuperMimic 的参考动作位于 `assets/motions/motion_tracking/<机器人>/`。AMP 任务默认使用 `newton_mjwarp`，训练时可通过 `physics=<预设名称>` 选择其他已注册物理后端。
 
-新增机器人时，在 `assets/robots` 增加对应的资产配置，并在 `tasks/locomotion/config` 下增加独立的机器人配置包。机器人自己的关节名称、动作顺序和奖励权重应在该机器人的配置范围内设置；公共 locomotion 配置只保存通用环境逻辑。
+新增机器人时，在 `src/z_lab/assets/robots` 增加对应的资产配置，并在 `src/z_lab/tasks/locomotion/config` 下增加独立的机器人配置包。机器人自己的关节名称、动作顺序和奖励权重应在该机器人的配置范围内设置；公共 locomotion 配置只保存通用环境逻辑。
 
 ## 项目资产
 
-项目自有的 USD、动作数据和其他资源统一放在 `src/z_lab/assets/data` 下。资产模块提供了一个在 editable checkout 和安装后的 wheel 中都有效的路径：
+项目自有的 USD 和动作数据统一放在仓库根目录的 `assets/`。资产模块提供了一个在 editable checkout 和安装后的 wheel 中都有效的路径。
 
 ```python
 from z_lab.assets import Z_LAB_ASSETS_DIR
@@ -146,7 +146,7 @@ uv run --extra importers python scripts/convert_to_usd.py \
 
 保持模型目录结构。Isaac Lab 导入器会沿 URDF 的上级目录查找 `package://` 引用的网格，因此 `rl_sar_zoo` 的 Go2 可以直接转换。MJCF 的网格、纹理和 `<include>` 文件按原相对路径读取，物理场景设置由 Isaac Lab 任务提供。
 
-脚本会打印生成的 `.usda` 入口路径，重复转换时输出目录可能带编号。接入任务时，将生成的资产子目录连同 `payloads/` 等引用文件一起移入 `src/z_lab/assets/data/models/`，再把入口路径填入对应机器人配置的 `UsdFileCfg.usd_path`。[Isaac Lab 资产导入文档](https://isaac-sim.github.io/IsaacLab/main/source/how-to/import_new_asset.html)
+脚本会打印生成的 `.usda` 入口路径，重复转换时输出目录可能带编号。接入任务时，将生成的资产子目录连同 `payloads/` 等引用文件一起移入 `assets/models/`，再把入口路径填入对应机器人配置的 `UsdFileCfg.usd_path`。[Isaac Lab 资产导入文档](https://isaac-sim.github.io/IsaacLab/main/source/how-to/import_new_asset.html)
 
 ## 致谢
 

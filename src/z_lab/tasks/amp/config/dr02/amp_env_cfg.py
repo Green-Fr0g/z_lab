@@ -1,9 +1,8 @@
 """Flat velocity-conditioned AMP locomotion for DR02."""
 
-from pathlib import Path
-
 from isaaclab.utils import configclass
 
+from z_lab.assets import Z_LAB_ASSETS_DIR
 from z_lab.assets.robots.dr02 import (
     DR02_ACTION_SCALE,
     DR02_AMP_DOF_ORDER,
@@ -14,7 +13,7 @@ from z_lab.assets.robots.dr02 import (
 )
 from z_lab.tasks.amp.amp_env_cfg import AmpEnvCfg
 
-MOTION_DIR = Path(__file__).resolve().parent / "motions"
+MOTION_DIR = Z_LAB_ASSETS_DIR / "motions" / "amp" / "dr02" / "npz"
 RECOVERY_CLIP_NAME = "fallAndGetUp1_subject1_frames409_1948"
 
 

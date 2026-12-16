@@ -4,8 +4,8 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
 [build-system]
-requires = ["uv_build>=0.12.6,<0.13"]
-build-backend = "uv_build"
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
 
 [project]
 name = "z_lab"
@@ -96,8 +96,19 @@ override-dependencies = [
 "torchvision" = { index = "pytorch-cu130" }
 "rsl-rl-lib" = { path = "src/rsl_rl", editable = true }
 
-[tool.uv.build-backend]
-module-name = "z_lab"
+[tool.hatch.metadata]
+allow-direct-references = true
+
+[tool.hatch.build]
+exclude = ["/assets/motions/amp/*/npz"]
+
+[tool.hatch.build.targets.sdist]
+include = ["/src/z_lab", "/assets", "/LICENSE", "/README.md"]
+
+[tool.hatch.build.targets.wheel]
+only-include = ["src/z_lab", "assets"]
+sources = { "src" = "", "assets" = "z_lab/assets/data" }
+dev-mode-dirs = ["src"]
 
 [tool.ruff]
 line-length = 120

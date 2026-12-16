@@ -4,9 +4,9 @@ This script converts one CSV from command-line arguments. The config-driven
 batch front end ``config_csv_to_npz.py`` reuses its conversion functions.
 
 Example:
-    python csv_to_npz.py \
-        --input_file motion_data/motion_tracking/g1/G1_Take_102.bvh_60hz.csv \
-        --input_fps 120 \
+    python scripts/mimic/csv_to_npz.py \
+        --input_file assets/motions/motion_tracking/g1/dance.csv \
+        --input_fps 60 \
         --robot_name g1 \
         --root_link_name pelvis \
         --csv_joint_names <joint names in csv column order> \

@@ -1,6 +1,5 @@
 """Observable contracts for the SuperMimic algorithm foundation."""
 
-from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -16,6 +15,7 @@ from supermimic.representations import GenCoordRepresentation, MaxCoordRepresent
 from supermimic.storage import FieldSpec, ReplayBuffer
 from tensordict import TensorDict
 
+from z_lab.assets import Z_LAB_ASSETS_DIR
 from z_lab.assets.robots.g1 import G1_DOF_ORDER, G1_MIMIC_LINK_NAMES, G1_USD_PATH
 from z_lab.tasks.supermimic.mdp.commands import MotionLibrary
 
@@ -142,7 +142,7 @@ def test_replay_samples_only_episode_contiguous_transition_windows():
 
 
 def test_g1_forward_kinematics_matches_packed_motion(g1_fk):
-    motion_path = Path("src/z_lab/tasks/mimic/config/g1/motions/dance.npz")
+    motion_path = Z_LAB_ASSETS_DIR / "motions" / "motion_tracking" / "g1" / "dance.npz"
     frames = np.asarray([0, 173, 521, 1042, 1456])
 
     with np.load(motion_path) as motion:
@@ -216,7 +216,7 @@ def test_world_model_learner_updates_dynamics_from_replay_sequence():
 
 
 def test_actor_critic_updates_through_g1_model_rollout(g1_fk):
-    motion_file = Path("src/z_lab/tasks/mimic/config/g1/motions/dance.npz")
+    motion_file = Z_LAB_ASSETS_DIR / "motions" / "motion_tracking" / "g1" / "dance.npz"
     motion = MotionLibrary(
         [str(motion_file)],
         G1_MIMIC_LINK_NAMES,

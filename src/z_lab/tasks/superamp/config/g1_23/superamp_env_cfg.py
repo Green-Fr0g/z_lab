@@ -1,7 +1,5 @@
 """Bind the G1 23-DOF asset, state order, expert motions, and reward weights."""
 
-from pathlib import Path
-
 from isaaclab.utils import configclass
 
 from z_lab.assets.robots.g1_23 import (
@@ -13,10 +11,8 @@ from z_lab.assets.robots.g1_23 import (
     G1_23DOF_MIMIC_LINK_NAMES,
     G1_23DOF_ROOT_LINK_NAME,
 )
-from z_lab.tasks.amp.config.g1_23.amp_env_cfg import RECOVERY_CLIP_NAME
+from z_lab.tasks.amp.config.g1_23.amp_env_cfg import MOTION_DIR, RECOVERY_CLIP_NAME
 from z_lab.tasks.superamp.superamp_env_cfg import MaxCoordStateCfg, ObservationsCfg, SuperAmpGenCoordEnvCfg
-
-MOTION_DIR = Path(__file__).resolve().parent / "motions"
 
 
 @configclass

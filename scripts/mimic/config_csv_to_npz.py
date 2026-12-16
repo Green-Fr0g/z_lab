@@ -9,11 +9,11 @@ functions from ``csv_to_npz.py`` and keeps one Isaac Sim session for all CSVs:
 
 Example:
     python scripts/mimic/config_csv_to_npz.py \
-        --config motion_data/config/g1.yaml \
+        --config assets/motions/config/g1.yaml \
         --output_dir /tmp/motions
 
     python scripts/mimic/config_csv_to_npz.py \
-        --config motion_data/config/g1.yaml \
+        --config assets/motions/config/g1.yaml \
         --output_dir /tmp/motions \
         --overwrite --headless
 """
