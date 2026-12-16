@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 import torch
 
 from isaaclab.managers import ManagerTermBase, ObservationTermCfg, SceneEntityCfg
+from isaaclab.utils import index_fill_
 from isaaclab.utils.math import matrix_from_quat
 
 if TYPE_CHECKING:
@@ -44,8 +46,8 @@ class FootAirTime(ManagerTermBase):
         self.air_time = torch.zeros((env.num_envs, 2), device=env.device)
         self.last_step = env.common_step_counter
 
-    def reset(self, env_ids: torch.Tensor | slice | None = None) -> None:
-        self.air_time[env_ids] = 0.0
+    def reset(self, env_ids: Sequence[int] | torch.Tensor | slice | None = None) -> None:
+        index_fill_(self.air_time, env_ids, 0.0)
 
     def __call__(self, env: ManagerBasedRLEnv, sensor_cfg: SceneEntityCfg) -> torch.Tensor:
         # Final and post-reset observations can be requested in the same control step.

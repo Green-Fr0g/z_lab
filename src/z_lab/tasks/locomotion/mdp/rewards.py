@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 import torch
 
 from isaaclab.managers import ManagerTermBase, RewardTermCfg, SceneEntityCfg
+from isaaclab.utils import index_fill_
 from isaaclab.utils.math import matrix_from_quat, quat_apply, quat_apply_inverse
 
 if TYPE_CHECKING:
@@ -136,9 +138,9 @@ class FeetSwingHeight(ManagerTermBase):
         self.peak = torch.zeros((env.num_envs, 2), device=env.device)
         self.was_grounded = torch.zeros_like(self.peak, dtype=torch.bool)
 
-    def reset(self, env_ids: torch.Tensor | slice | None = None) -> None:
-        self.peak[env_ids] = 0
-        self.was_grounded[env_ids] = False
+    def reset(self, env_ids: Sequence[int] | torch.Tensor | slice | None = None) -> None:
+        index_fill_(self.peak, env_ids, 0.0)
+        index_fill_(self.was_grounded, env_ids, False)
 
     def __call__(
         self,
@@ -209,8 +211,8 @@ class SoftLanding(ManagerTermBase):
         super().__init__(cfg, env)
         self.was_grounded = torch.zeros((env.num_envs, 2), device=env.device, dtype=torch.bool)
 
-    def reset(self, env_ids: torch.Tensor | slice | None = None) -> None:
-        self.was_grounded[env_ids] = False
+    def reset(self, env_ids: Sequence[int] | torch.Tensor | slice | None = None) -> None:
+        index_fill_(self.was_grounded, env_ids, False)
 
     def __call__(
         self,

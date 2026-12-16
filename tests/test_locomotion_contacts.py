@@ -74,3 +74,26 @@ def test_ground_contact_after_self_contact(env):
     air(env, sensor)
     air.reset([0])
     torch.testing.assert_close(air(env, sensor), torch.tensor([[0.0, 0.0], [0.06, 0.03]]))
+
+
+@pytest.mark.parametrize("ids", [torch.tensor([1], dtype=torch.int32), slice(1, 2), [1], torch.tensor([False, True])])
+def test_foot_state_reset_only_clears_selected_environments(env, ids):
+    air = mdp.FootAirTime(ObservationsCfg().critic.foot_air_time, env)
+    swing = mdp.FeetSwingHeight(RewardsCfg().foot_swing_height, env)
+    impact = mdp.SoftLanding(RewardsCfg().soft_landing, env)
+    buffers = (air.air_time, swing.peak, swing.was_grounded, impact.was_grounded)
+    for buffer in buffers:
+        buffer.fill_(1)
+
+    air.reset(ids)
+    swing.reset(ids)
+    impact.reset(ids)
+    for buffer in buffers:
+        assert buffer[0].all()
+        assert not buffer[1].any()
+
+    air.reset()
+    swing.reset()
+    impact.reset()
+    for buffer in buffers:
+        assert not buffer.any()
