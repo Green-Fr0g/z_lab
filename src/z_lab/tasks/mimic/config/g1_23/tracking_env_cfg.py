@@ -40,6 +40,7 @@ class G1_23DOFMimicEnvCfg(TrackingEnvCfg):
         self.commands.motion.body_names = self.body_names
         self.commands.motion.joint_names = self.joint_names
         self.events.add_joint_default_pos.params["asset_cfg"].joint_names = self.joint_names
+        self.rewards.joint_limit.params["asset_cfg"].joint_names = self.joint_names
 
         self.observations.policy.joint_pos.params["asset_cfg"].joint_names = self.joint_names
         self.observations.policy.joint_vel.params["asset_cfg"].joint_names = self.joint_names
@@ -54,11 +55,7 @@ class G1_23DOFMimicEnvCfg(TrackingEnvCfg):
         self.rewards.motion_body_ang_vel.weight = 1.0
         self.rewards.action_rate_l2.weight = -0.1
         self.rewards.joint_limit.weight = -10.0
-        self.rewards.undesired_contacts.weight = -0.1
-
-        self.rewards.undesired_contacts.params["sensor_cfg"].body_names = [
-            r"^(?!.*ankle_roll_link$)(?!.*wrist_roll_rubber_hand$).+$"
-        ]
+        self.rewards.self_collisions.weight = -1.0
         self.terminations.ee_body_pos.params["body_names"] = self.limb_end_body_names
 
 

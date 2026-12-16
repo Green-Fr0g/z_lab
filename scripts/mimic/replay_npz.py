@@ -17,7 +17,7 @@ parser.add_argument("--motion_file", "-f", required=True)
 parser.add_argument(
     "--visual",
     choices=("newton_gl", "newton_rtx", "kit", "rerun", "viser", "none"),
-    default="newton_gl",
+    default=None,
     help="Visualizer backend. Defaults to the Newton GL window; use 'none' for headless replay.",
 )
 parser.add_argument(
@@ -45,7 +45,10 @@ args_cli = parser.parse_args()
 # ``add_launcher_args`` exposes the Isaac Lab 3.0 ``--visualizer``/``--viz``
 # options.  Replay keeps a smaller, explicit ``--visual`` interface and forwards
 # the selected backend to the launcher after parsing.
-args_cli.visualizer = [] if args_cli.visual == "none" else [args_cli.visual]
+if args_cli.visual is not None:
+    args_cli.visualizer = [] if args_cli.visual == "none" else [args_cli.visual]
+elif args_cli.visualizer is None:
+    args_cli.visualizer = ["newton_gl"]
 
 import isaaclab.sim as sim_utils  # noqa: E402
 from isaaclab.assets import Articulation, ArticulationCfg, AssetBaseCfg  # noqa: E402
