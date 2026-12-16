@@ -1,10 +1,9 @@
-"""Shared velocity-tracking locomotion configuration for the Unitree robots."""
+"""Shared velocity-tracking locomotion configuration for flat terrain."""
 
 import math
 from dataclasses import MISSING
 
 import isaaclab.sim as sim_utils
-import isaaclab.terrains as terrain_gen
 from isaaclab.assets import ArticulationCfg, AssetBaseCfg
 from isaaclab.envs import ManagerBasedRLEnvCfg
 from isaaclab.managers import CurriculumTermCfg as CurrTerm
@@ -15,28 +14,13 @@ from isaaclab.managers import RewardTermCfg as RewTerm
 from isaaclab.managers import SceneEntityCfg
 from isaaclab.managers import TerminationTermCfg as DoneTerm
 from isaaclab.scene import InteractiveSceneCfg
-from isaaclab.sensors import ContactSensorCfg, RayCasterCfg, patterns
+from isaaclab.sensors import ContactSensorCfg
 from isaaclab.terrains import TerrainImporterCfg
 from isaaclab.utils import configclass
 from isaaclab.utils.assets import ISAACLAB_NUCLEUS_DIR
 from isaaclab.utils.noise import UniformNoiseCfg as Unoise
 
 from z_lab.tasks.locomotion import mdp
-
-COBBLESTONE_ROAD_CFG = terrain_gen.TerrainGeneratorCfg(
-    size=(8.0, 8.0),
-    border_width=20.0,
-    num_rows=9,
-    num_cols=21,
-    horizontal_scale=0.1,
-    vertical_scale=0.005,
-    slope_threshold=0.75,
-    difficulty_range=(0.0, 1.0),
-    use_cache=False,
-    sub_terrains={
-        "flat": terrain_gen.MeshPlaneTerrainCfg(proportion=0.5),
-    },
-)
 
 
 @configclass
@@ -45,9 +29,7 @@ class RobotSceneCfg(InteractiveSceneCfg):
 
     terrain = TerrainImporterCfg(
         prim_path="/World/ground",
-        terrain_type="generator",
-        terrain_generator=COBBLESTONE_ROAD_CFG,
-        max_init_terrain_level=COBBLESTONE_ROAD_CFG.num_rows - 1,
+        terrain_type="plane",
         collision_group=-1,
         physics_material=sim_utils.RigidBodyMaterialCfg(
             friction_combine_mode="multiply",
@@ -62,17 +44,16 @@ class RobotSceneCfg(InteractiveSceneCfg):
         ),
         debug_vis=False,
     )
+
     robot: ArticulationCfg = MISSING
-    height_scanner = RayCasterCfg(
-        prim_path="{ENV_REGEX_NS}/Robot/base",
-        offset=RayCasterCfg.OffsetCfg(pos=(0.0, 0.0, 20.0)),
-        ray_alignment="yaw",
-        pattern_cfg=patterns.GridPatternCfg(resolution=0.1, size=[1.6, 1.0]),
-        debug_vis=False,
-        mesh_prim_paths=["/World/ground"],
-        global_world_only=True,
+
+    contact_forces = ContactSensorCfg(
+        prim_path="{ENV_REGEX_NS}/Robot/.*",
+        history_length=4,
+        track_air_time=True,
+        filter_prim_paths_expr=["{ENV_REGEX_NS}/Robot/.*"],
     )
-    contact_forces = ContactSensorCfg(prim_path="{ENV_REGEX_NS}/Robot/.*", history_length=3, track_air_time=True)
+
     sky_light = AssetBaseCfg(
         prim_path="/World/skyLight",
         spawn=sim_utils.DomeLightCfg(
@@ -91,23 +72,33 @@ class CommandsCfg:
         resampling_time_range=(10.0, 10.0),
         rel_standing_envs=0.02,
         rel_heading_envs=1.0,
+        rel_lateral_envs=0.10,
+        rel_turning_envs=0.10,
         heading_command=False,
         debug_vis=True,
         ranges=mdp.UniformLevelVelocityCommandCfg.Ranges(
-            lin_vel_x=(-0.1, 0.1), lin_vel_y=(-0.1, 0.1), ang_vel_z=(-0.1, 0.1)
+            lin_vel_x=(-1.0, 1.0),
+            lin_vel_y=(-1.0, 1.0),
+            ang_vel_z=(-0.5, 0.5),
         ),
         limit_ranges=mdp.UniformLevelVelocityCommandCfg.Ranges(
-            lin_vel_x=(-0.5, 1.0), lin_vel_y=(-0.3, 0.3), ang_vel_z=(-0.2, 0.2)
+            lin_vel_x=(-2.0, 3.0),
+            lin_vel_y=(-1.0, 1.0),
+            ang_vel_z=(-0.7, 0.7),
         ),
     )
 
 
 @configclass
 class ActionsCfg:
-    """All robot action dimensions are resolved from the wildcard expression."""
+    """Apply position targets in the policy joint order of each robot."""
 
     joint_position = mdp.JointPositionActionCfg(
-        asset_name="robot", joint_names=[".*"], scale=0.25, use_default_offset=True
+        asset_name="robot",
+        joint_names=[".*"],
+        scale=0.25,
+        preserve_order=True,
+        use_default_offset=True,
     )
 
 
@@ -115,9 +106,21 @@ class ActionsCfg:
 class ObservationsCfg:
     @configclass
     class PolicyCfg(ObsGroup):
-        base_ang_vel = ObsTerm(func=mdp.base_ang_vel, scale=0.2, noise=Unoise(n_min=-0.2, n_max=0.2))
-        projected_gravity = ObsTerm(func=mdp.projected_gravity, noise=Unoise(n_min=-0.05, n_max=0.05))
-        velocity_commands = ObsTerm(func=mdp.generated_commands, params={"command_name": "base_velocity"})
+        base_ang_vel = ObsTerm(
+            func=mdp.base_ang_vel,
+            scale=0.2,
+            noise=Unoise(n_min=-0.2, n_max=0.2),
+        )
+        projected_gravity = ObsTerm(
+            func=mdp.projected_gravity,
+            noise=Unoise(n_min=-0.05, n_max=0.05),
+        )
+
+        velocity_commands = ObsTerm(
+            func=mdp.generated_commands,
+            params={"command_name": "base_velocity"},
+        )
+
         joint_pos_rel = ObsTerm(
             func=mdp.joint_pos_rel,
             params={"asset_cfg": SceneEntityCfg("robot", joint_names=[".*"], preserve_order=True)},
@@ -129,7 +132,10 @@ class ObservationsCfg:
             scale=0.05,
             noise=Unoise(n_min=-1.5, n_max=1.5),
         )
-        last_action = ObsTerm(func=mdp.last_action)
+
+        last_action = ObsTerm(
+            func=mdp.last_action,
+        )
 
         def __post_init__(self):
             self.history_length = 5
@@ -138,10 +144,22 @@ class ObservationsCfg:
 
     @configclass
     class CriticCfg(ObsGroup):
-        base_lin_vel = ObsTerm(func=mdp.base_lin_vel)
-        base_ang_vel = ObsTerm(func=mdp.base_ang_vel, scale=0.2)
-        projected_gravity = ObsTerm(func=mdp.projected_gravity)
-        velocity_commands = ObsTerm(func=mdp.generated_commands, params={"command_name": "base_velocity"})
+        base_lin_vel = ObsTerm(
+            func=mdp.base_lin_vel,
+        )
+        base_ang_vel = ObsTerm(
+            func=mdp.base_ang_vel,
+            scale=0.2,
+        )
+        projected_gravity = ObsTerm(
+            func=mdp.projected_gravity,
+        )
+
+        velocity_commands = ObsTerm(
+            func=mdp.generated_commands,
+            params={"command_name": "base_velocity"},
+        )
+
         joint_pos_rel = ObsTerm(
             func=mdp.joint_pos_rel,
             params={"asset_cfg": SceneEntityCfg("robot", joint_names=[".*"], preserve_order=True)},
@@ -151,7 +169,37 @@ class ObservationsCfg:
             params={"asset_cfg": SceneEntityCfg("robot", joint_names=[".*"], preserve_order=True)},
             scale=0.05,
         )
-        last_action = ObsTerm(func=mdp.last_action)
+
+        last_action = ObsTerm(
+            func=mdp.last_action,
+        )
+
+        # Privileged foot observations, ordered left then right.
+        foot_height = ObsTerm(
+            func=mdp.foot_height,
+            params={
+                "asset_cfg": SceneEntityCfg("robot", preserve_order=True),
+                "offset": MISSING,
+            },
+        )
+        foot_air_time = ObsTerm(
+            func=mdp.FootAirTime,
+            params={
+                "sensor_cfg": SceneEntityCfg("contact_forces", preserve_order=True),
+            },
+        )
+        foot_contact = ObsTerm(
+            func=mdp.foot_contact,
+            params={
+                "sensor_cfg": SceneEntityCfg("contact_forces", preserve_order=True),
+            },
+        )
+        foot_contact_forces = ObsTerm(
+            func=mdp.foot_contact_forces,
+            params={
+                "sensor_cfg": SceneEntityCfg("contact_forces", preserve_order=True),
+            },
+        )
 
         def __post_init__(self):
             self.history_length = 5
@@ -164,6 +212,7 @@ class ObservationsCfg:
 
 @configclass
 class EventsCfg:
+    # Startup
     physics_material = EventTerm(
         func=mdp.randomize_rigid_body_material,
         mode="startup",
@@ -184,6 +233,8 @@ class EventsCfg:
             "operation": "add",
         },
     )
+
+    # Reset
     base_external_force_torque = EventTerm(
         func=mdp.apply_external_force_torque,
         mode="reset",
@@ -216,7 +267,8 @@ class EventsCfg:
             "velocity_range": (-1.0, 1.0),
         },
     )
-    # interval
+
+    # Interval
     push_robot = EventTerm(
         func=mdp.push_by_setting_velocity,
         mode="interval",
@@ -227,92 +279,208 @@ class EventsCfg:
 
 @configclass
 class TerminationsCfg:
-    time_out = DoneTerm(func=mdp.time_out, time_out=True)
-    base_height = DoneTerm(func=mdp.root_height_below_minimum, params={"minimum_height": 0.2})
-    bad_orientation = DoneTerm(func=mdp.bad_orientation, params={"limit_angle": 0.7})
+    time_out = DoneTerm(
+        func=mdp.time_out,
+        time_out=True,
+    )
+    base_height = DoneTerm(
+        func=mdp.root_height_below_minimum,
+        params={"minimum_height": 0.2},
+    )
+    bad_orientation = DoneTerm(
+        func=mdp.bad_orientation,
+        params={"limit_angle": 0.7},
+    )
 
 
 @configclass
 class CurriculumCfg:
-    terrain_levels = CurrTerm(func=mdp.terrain_levels_vel)
-    lin_vel_cmd_levels = CurrTerm(func=mdp.lin_vel_cmd_levels)
-    ang_vel_cmd_levels = CurrTerm(func=mdp.ang_vel_cmd_levels)
+    """三种速度课程只启用一种，切换时将另外两段注释掉。"""
+
+    # 线性课程
+    command_vel = CurrTerm(
+        func=mdp.commands_vel_linear,
+        params={
+            "command_name": "base_velocity",
+            "velocity_linear": {
+                "start_step": 0,
+                "during_steps": 5000 * 24,
+            },
+        },
+    )
+
+    # 阶梯课程
+    # command_vel = CurrTerm(
+    #     func=mdp.commands_vel_step,
+    #     params={
+    #         "command_name": "base_velocity",
+    #         "velocity_stages": [
+    #             {
+    #                 "step": 0,
+    #                 "lin_vel_x": (-1.0, 1.0),
+    #                 "lin_vel_y": (-1.0, 1.0),
+    #                 "ang_vel_z": (-0.5, 0.5),
+    #             },
+    #             {
+    #                 "step": 2500 * 24,
+    #                 "lin_vel_x": (-1.5, 2.0),
+    #                 "lin_vel_y": (-1.0, 1.0),
+    #                 "ang_vel_z": (-0.6, 0.6),
+    #             },
+    #             {
+    #                 "step": 5000 * 24,
+    #                 "lin_vel_x": (-2.0, 3.0),
+    #                 "lin_vel_y": (-1.0, 1.0),
+    #                 "ang_vel_z": (-0.7, 0.7),
+    #             },
+    #         ],
+    #     },
+    # )
+
+    # 奖励课程
+    # command_vel = CurrTerm(
+    #     func=mdp.commands_vel_reward,
+    #     params={
+    #         "command_name": "base_velocity",
+    #         "velocity_reward": {
+    #             "threshold_ratio": 0.8,
+    #             "delta": 0.1,
+    #             "update_interval_steps": 50 * 24,
+    #         },
+    #     },
+    # )
 
 
 @configclass
 class RewardsCfg:
-    track_lin_vel_xy = RewTerm(
-        func=mdp.track_lin_vel_xy_yaw_frame_exp,
+    """Z-MJ flat velocity rewards shared across humanoids."""
+
+    # Velocity tracking
+    track_linear_velocity = RewTerm(
+        func=mdp.track_linear_velocity,
         weight=0.0,
-        params={"command_name": "base_velocity", "std": math.sqrt(0.25)},
+        params={"std": 0.5},
     )
-    track_ang_vel_z = RewTerm(
-        func=mdp.track_ang_vel_z_exp,
+    track_angular_velocity = RewTerm(
+        func=mdp.track_angular_velocity,
         weight=0.0,
-        params={"command_name": "base_velocity", "std": math.sqrt(0.25)},
+        params={"std": math.sqrt(0.5)},
     )
-    alive = RewTerm(func=mdp.is_alive, weight=0.0)
-    base_linear_velocity = RewTerm(func=mdp.lin_vel_z_l2, weight=0.0)
-    base_angular_velocity = RewTerm(func=mdp.ang_vel_xy_l2, weight=0.0)
-    joint_vel = RewTerm(func=mdp.joint_vel_l2, weight=0.0)
-    joint_acc = RewTerm(func=mdp.joint_acc_l2, weight=0.0)
-    action_rate = RewTerm(func=mdp.action_rate_l2, weight=0.0)
-    dof_pos_limits = RewTerm(func=mdp.joint_pos_limits, weight=0.0)
-    energy = RewTerm(func=mdp.energy, weight=0.0)
-    flat_orientation_l2 = RewTerm(func=mdp.flat_orientation_l2, weight=0.0)
-    base_height = RewTerm(func=mdp.base_height_l2, weight=0.0, params={"target_height": 0.78})
-    joint_deviation_arms = RewTerm(
-        func=mdp.joint_deviation_l1,
-        weight=0.0,
-        params={"asset_cfg": SceneEntityCfg("robot", joint_names=".*")},
-    )
-    joint_deviation_waists = RewTerm(
-        func=mdp.joint_deviation_l1,
-        weight=0.0,
-        params={"asset_cfg": SceneEntityCfg("robot", joint_names=".*")},
-    )
-    joint_deviation_legs = RewTerm(
-        func=mdp.joint_deviation_l1,
-        weight=0.0,
-        params={"asset_cfg": SceneEntityCfg("robot", joint_names=".*")},
-    )
-    gait = RewTerm(
-        func=mdp.feet_gait,
+
+    # Posture and stability
+    # base_height = RewTerm(
+    #     func=mdp.base_height_l2,
+    #     weight=0.0,
+    #     params={"target_height": 0.78},  # G1 and G1 23-DOF
+    # )
+    upright = RewTerm(
+        func=mdp.upright,
         weight=0.0,
         params={
-            "period": 0.8,
-            "offset": [0.0, 0.5],
-            "threshold": 0.55,
-            "command_name": "base_velocity",
-            "sensor_cfg": SceneEntityCfg("contact_forces", body_names=".*"),
+            "asset_cfg": SceneEntityCfg("robot"),
+            "std": math.sqrt(0.2),
+        },
+    )
+    pose = RewTerm(
+        func=mdp.VariablePosture,
+        weight=0.0,
+        params={
+            "asset_cfg": SceneEntityCfg("robot", preserve_order=True),
+            "joint_std": MISSING,  # 各机型按策略关节顺序填写行走和跑步标准差
+            "standing_std": 0.05,
+            "walking_threshold": 0.05,
+            "running_threshold": 1.5,
+        },
+    )
+    body_ang_vel = RewTerm(
+        func=mdp.body_angular_velocity_penalty,
+        weight=0.0,
+        params={"asset_cfg": SceneEntityCfg("robot")},
+    )
+    angular_momentum = RewTerm(
+        func=mdp.angular_momentum_penalty,
+        weight=0.0,
+    )
+
+    # Joint motion, limits and action smoothness
+    joint_vel = RewTerm(
+        func=mdp.joint_vel_l2,
+        weight=0.0,
+    )
+    joint_acc = RewTerm(
+        func=mdp.joint_acc_l2,
+        weight=0.0,
+    )
+    dof_pos_limits = RewTerm(
+        func=mdp.joint_pos_limits,
+        weight=0.0,
+    )
+    action_rate_l2 = RewTerm(
+        func=mdp.action_rate_l2,
+        weight=0.0,
+    )
+
+    # Foot motion and landing
+    # gait = RewTerm(
+    #     func=mdp.feet_gait,
+    #     weight=0.0,
+    #     params={
+    #         "period": 0.8,
+    #         "offset": [0.0, 0.5],
+    #         "threshold": 0.55,
+    #         "command_name": "base_velocity",
+    #         "sensor_cfg": SceneEntityCfg(
+    #             "contact_forces",
+    #             body_names=["left_ankle_(roll|x)_link", "right_ankle_(roll|x)_link"],
+    #             preserve_order=True,
+    #         ),
+    #     },
+    # )
+    foot_clearance = RewTerm(
+        func=mdp.feet_clearance,
+        weight=0.0,
+        params={
+            "asset_cfg": SceneEntityCfg("robot", preserve_order=True),
+            "offset": MISSING,
+            "target_height": 0.1,
+            "command_threshold": 0.05,
+        },
+    )
+    foot_swing_height = RewTerm(
+        func=mdp.FeetSwingHeight,
+        weight=0.0,
+        params={
+            "asset_cfg": SceneEntityCfg("robot", preserve_order=True),
+            "offset": MISSING,
+            "sensor_cfg": SceneEntityCfg("contact_forces", preserve_order=True),
+            "target_height": 0.1,
+            "command_threshold": 0.05,
+        },
+    )
+    foot_slip = RewTerm(
+        func=mdp.feet_slip,
+        weight=0.0,
+        params={
+            "asset_cfg": SceneEntityCfg("robot", preserve_order=True),
+            "offset": MISSING,
+            "sensor_cfg": SceneEntityCfg("contact_forces", preserve_order=True),
+            "command_threshold": 0.05,
+        },
+    )
+    soft_landing = RewTerm(
+        func=mdp.SoftLanding,
+        weight=0.0,
+        params={
+            "sensor_cfg": SceneEntityCfg("contact_forces", preserve_order=True),
+            "command_threshold": 0.05,
         },
     )
 
-    feet_slide = RewTerm(
-        func=mdp.feet_slide,
+    # Self-collision
+    self_collisions = RewTerm(
+        func=mdp.self_collision_cost,
         weight=0.0,
-        params={
-            "asset_cfg": SceneEntityCfg("robot", body_names=".*"),
-            "sensor_cfg": SceneEntityCfg("contact_forces", body_names=".*"),
-        },
-    )
-    feet_clearance = RewTerm(
-        func=mdp.foot_clearance_reward,
-        weight=0.0,
-        params={
-            "std": 0.05,
-            "tanh_mult": 2.0,
-            "target_height": 0.1,
-            "asset_cfg": SceneEntityCfg("robot", body_names=".*"),
-        },
-    )
-    undesired_contacts = RewTerm(
-        func=mdp.undesired_contacts,
-        weight=0.0,
-        params={
-            "threshold": 1.0,
-            "sensor_cfg": SceneEntityCfg("contact_forces", body_names=".*"),
-        },
+        params={"force_threshold": 10.0},
     )
 
 
@@ -320,10 +488,15 @@ class RewardsCfg:
 class LocomotionEnvCfg(ManagerBasedRLEnvCfg):
     """Shared environment settings; concrete robots provide rewards and scene robot."""
 
-    scene: RobotSceneCfg = RobotSceneCfg(num_envs=4096, env_spacing=2.5)
+    scene: RobotSceneCfg = RobotSceneCfg(
+        num_envs=4096,
+        env_spacing=2.5,
+    )
+
     observations: ObservationsCfg = ObservationsCfg()
     actions: ActionsCfg = ActionsCfg()
     commands: CommandsCfg = CommandsCfg()
+
     rewards: RewardsCfg = RewardsCfg()
     terminations: TerminationsCfg = TerminationsCfg()
     events: EventsCfg = EventsCfg()
@@ -332,34 +505,20 @@ class LocomotionEnvCfg(ManagerBasedRLEnvCfg):
     def __post_init__(self):
         self.decimation = 4
         self.episode_length_s = 20.0
+
         self.sim.dt = 0.005
         self.sim.render_interval = self.decimation
         self.sim.physics = mdp.SimplePhysicsCfg()
         self.sim.physics_material = self.scene.terrain.physics_material
-        self.scene.contact_forces.update_period = self.sim.dt
-        self.scene.height_scanner.update_period = self.decimation * self.sim.dt
 
-        if getattr(self.curriculum, "terrain_levels", None) is not None:
-            if self.scene.terrain.terrain_generator is not None:
-                self.scene.terrain.terrain_generator.curriculum = True
-        else:
-            if self.scene.terrain.terrain_generator is not None:
-                self.scene.terrain.terrain_generator.curriculum = False
+        self.scene.contact_forces.update_period = self.sim.dt
 
     def play_mode(self):
         super().play_mode()
-
-        # 播放时不再限制机器人出生的地形等级
-        self.scene.terrain.max_init_terrain_level = None
-
-        # 减小地形数量，节省显存
-        if self.scene.terrain.terrain_generator is not None:
-            self.scene.terrain.terrain_generator.num_rows = 5
-            self.scene.terrain.terrain_generator.num_cols = 10
-            self.scene.terrain.terrain_generator.curriculum = False
 
         # 播放时关闭随机推力事件
         self.events.base_external_force_torque = None
         self.events.push_robot = None
 
-        self.commands.base_velocity.ranges = self.commands.base_velocity.limit_ranges
+        self.curriculum.command_vel = None
+        self.commands.base_velocity.ranges = self.commands.base_velocity.limit_ranges.copy()
