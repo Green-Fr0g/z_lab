@@ -6,7 +6,7 @@ from isaaclab_rl.rsl_rl import RslRlMLPModelCfg, RslRlOnPolicyRunnerCfg
 
 from z_lab.assets.robots.g1 import G1_AMP_LINK_NAMES, G1_ANCHOR_LINK_NAME
 from z_lab.tasks.amp.config.g1.amp_env_cfg import MOTION_DIR
-from z_lab.tasks.amp.rl_cfg import RslRlAMPPpoAlgorithmCfg
+from z_lab.tasks.amp.rl_cfg import RslRlAMPFeatureCfg, RslRlAMPPpoAlgorithmCfg
 
 
 @configclass
@@ -29,6 +29,10 @@ class G1AMPRunnerCfg(RslRlOnPolicyRunnerCfg):
         amp_motion_files=str(MOTION_DIR),
         amp_body_names=list(G1_AMP_LINK_NAMES),
         amp_anchor_name=G1_ANCHOR_LINK_NAME,
+        feature=RslRlAMPFeatureCfg(
+            anchor_name=G1_ANCHOR_LINK_NAME,
+            body_names=list(G1_AMP_LINK_NAMES),
+        ),
         amp_exclude_motion_names=(),
         amp_reward_coef=0.1,
         amp_task_reward_lerp=0.75,
