@@ -38,10 +38,15 @@ class AMPPPO(PPO):
         amp_task_reward_lerp: float = 0.75,
         amp_replay_buffer_size: int = 100_000,
         amp_discr_hidden_dims: list[int] | None = None,
+        amp_trunk_weight_decay: float = 1.0e-3,
         amp_head_weight_decay: float = 0.1,
+        amp_num_frames: int = 2,
+        amp_frame_stride: int = 1,
         amp_exclude_motion_names: tuple[str, ...] = (),
         amp_min_std: float = 0.05,
-        amp_num_preload_transitions: int = 0,
+        feature: Any = None,
+        raw_joint_names: list[str] | None = None,
+        raw_body_names: list[str] | None = None,
         **ppo_cfg: Any,
     ) -> None:
         """Initialize PPO and its expert-motion discriminator components."""
@@ -49,42 +54,70 @@ class AMPPPO(PPO):
         if amp_task_reward_lerp < 0.0 or amp_task_reward_lerp > 1.0:
             raise ValueError("amp_task_reward_lerp must be in [0, 1]")
 
+        if raw_joint_names is None or raw_body_names is None:
+            raise ValueError(
+                "AMPPPO requires raw_joint_names and raw_body_names from the robot asset "
+                "to interpret complete raw AMP observations"
+            )
+        feature_cfg = self._resolve_feature_cfg(feature)
         self.amp_expert = AMPLoader(
             amp_motion_files,
-            amp_body_names,
-            amp_anchor_name,
+            feature_cfg,
+            raw_joint_names,
+            raw_body_names,
             device=self.device,
             exclude_motion_names=amp_exclude_motion_names,
-            num_preload_transitions=amp_num_preload_transitions,
+            num_frames=amp_num_frames,
+            frame_stride=amp_frame_stride,
         )
+        self.amp_feature = self.amp_expert.feature
+        self.feature_cfg = feature_cfg
         amp_obs = storage.observations["amp"]
-        if amp_obs.shape[-1] != self.amp_expert.observation_dim:
+        if amp_obs.shape[-1] != self.amp_feature.raw_dim:
             raise ValueError(
-                "AMP observation dimension mismatch: environment provides "
-                f"{amp_obs.shape[-1]}, motion data provides {self.amp_expert.observation_dim}"
+                "AMP raw observation dimension mismatch: environment provides "
+                f"{amp_obs.shape[-1]}, expected complete raw width {self.amp_feature.raw_dim}"
             )
         self.discriminator = Discriminator(
-            self.amp_expert.observation_dim, amp_discr_hidden_dims or [1024, 512, 256]
+            self.amp_feature.observation_dim,
+            num_frames=amp_num_frames,
+            hidden_dims=amp_discr_hidden_dims or [1024, 512, 256],
         ).to(self.device)
-        self.amp_normalizer = EmpiricalNormalization(shape=[self.amp_expert.observation_dim], until=None).to(
+        self.amp_normalizer = EmpiricalNormalization(shape=[self.amp_feature.observation_dim], until=None).to(
             self.device
         )
         self.amp_reward_coef = amp_reward_coef
         self.amp_task_reward_lerp = amp_task_reward_lerp
         self.amp_min_std = amp_min_std
-        self.amp_replay_buffer = AMPReplayBuffer(self.amp_expert.observation_dim, amp_replay_buffer_size, self.device)
+        self.amp_num_frames = amp_num_frames
+        self.amp_frame_stride = amp_frame_stride
+        self.amp_window_length = self.amp_expert.window_length
+        self.amp_history_length = self.amp_window_length - 1
+        self.amp_replay_buffer = AMPReplayBuffer(
+            self.amp_feature.raw_dim,
+            amp_replay_buffer_size,
+            self.device,
+            num_frames=amp_num_frames,
+            frame_stride=amp_frame_stride,
+        )
         distribution = self.actor.distribution
         if distribution is not None and hasattr(distribution, "std_range"):
             distribution.std_range[0] = max(distribution.std_range[0], amp_min_std)
             distribution.log_std_range[0] = max(distribution.log_std_range[0], math.log(amp_min_std))
         self._amp_state: torch.Tensor | None = None
+        self._amp_history: torch.Tensor | None = None
+        self._amp_reset_mask: torch.Tensor | None = None
         self._amp_transition_count = 0
 
         optimizer_cls = resolve_optimizer(ppo_cfg.get("optimizer", "adam"))
         self.optimizer = optimizer_cls(
             [
                 {"params": chain(self.actor.parameters(), self.critic.parameters()), "name": "policy"},
-                {"params": self.discriminator.trunk.parameters(), "weight_decay": 1.0e-3, "name": "amp_trunk"},
+                {
+                    "params": self.discriminator.trunk.parameters(),
+                    "weight_decay": amp_trunk_weight_decay,
+                    "name": "amp_trunk",
+                },
                 {
                     "params": self.discriminator.head.parameters(),
                     "weight_decay": amp_head_weight_decay,
@@ -94,11 +127,45 @@ class AMPPPO(PPO):
             lr=self.learning_rate,
         )
 
+    @staticmethod
+    def _resolve_feature_cfg(feature: Any) -> dict[str, Any]:
+        """Validate and resolve the required feature configuration."""
+        if feature is None:
+            raise ValueError("AMPPPO requires algorithm.feature with joints_names or body_names")
+
+        def get(name: str) -> Any:
+            if isinstance(feature, dict):
+                return feature.get(name)
+            return getattr(feature, name, None)
+
+        joints_names = get("joints_names")
+        body_names = get("body_names")
+        anchor_name = get("anchor_name")
+        if joints_names is None and body_names is None:
+            raise ValueError("AMPPPO feature config requires joints_names or body_names")
+        if body_names is not None and anchor_name is None:
+            raise ValueError("AMPPPO feature config requires anchor_name when body_names is provided")
+        return {"joints_names": joints_names, "anchor_name": anchor_name, "body_names": body_names}
+
     def act(self, obs: TensorDict) -> torch.Tensor:
-        """Sample actions and retain the current AMP features for the transition."""
+        """Sample actions and retain the complete raw AMP observation and history."""
         if "amp" not in obs:
             raise KeyError("AMP training requires an 'amp' observation group")
-        self._amp_state = obs["amp"].detach().clone()
+        raw = obs["amp"].detach().clone()
+        self._amp_state = raw
+        if self._amp_history is None:
+            self._amp_history = raw[:, None, :].repeat(1, self.amp_history_length, 1)
+        else:
+            if self._amp_history.shape[0] != raw.shape[0]:
+                raise ValueError("Environment count changed within an AMP collection stream.")
+            history = torch.cat((self._amp_history[:, 1:], raw[:, None, :]), dim=1)
+            if self._amp_reset_mask is not None:
+                history = torch.where(
+                    self._amp_reset_mask[:, None, None],
+                    raw[:, None, :].expand_as(history),
+                    history,
+                )
+            self._amp_history = history
         return super().act(obs)
 
     def process_env_step(
@@ -107,18 +174,23 @@ class AMPPPO(PPO):
         """Add AMP rewards and transitions before recording the PPO rollout step."""
         if self._amp_state is None:
             raise RuntimeError("AMPPPO.act must be called before process_env_step")
-        next_amp = obs["amp"].detach().clone()
-        # Auto-reset happens before obs is computed, so use pre-step AMP features
+        next_raw = obs["amp"].detach().clone()
+        # Auto-reset happens before obs is computed, so use pre-step raw AMP data
         # as the terminal observation approximation (matches upstream AMP mjlab).
         done_mask = dones.bool().reshape(-1)
         if torch.any(done_mask):
-            next_amp[done_mask] = self._amp_state[done_mask]
+            next_raw[done_mask] = self._amp_state[done_mask]
 
-        self.amp_replay_buffer.insert(self._amp_state, next_amp)
+        # Score the chronological strided window ending at the next AMP observation.
+        raw_window = torch.cat((self._amp_history, next_raw[:, None, :]), dim=1)
+        raw_window = raw_window[:, :: self.amp_frame_stride]
+        feature_window = self.amp_feature(raw_window)
         amp_reward = self.discriminator.reward(
-            self.amp_normalizer(self._amp_state), self.amp_normalizer(next_amp), self.amp_reward_coef
+            self.amp_normalizer(feature_window), coefficient=self.amp_reward_coef
         )
+        self.amp_replay_buffer.insert(self._amp_state, done_mask)
         combined_rewards = (1.0 - self.amp_task_reward_lerp) * amp_reward + self.amp_task_reward_lerp * rewards
+        self._amp_reset_mask = done_mask.clone()
         self._amp_transition_count += self._amp_state.shape[0]
         self._amp_state = None
         super().process_env_step(obs, combined_rewards, dones, extras)
@@ -145,7 +217,7 @@ class AMPPPO(PPO):
 
         policy_batches = self.amp_replay_buffer.feed_forward_generator(updates, mini_batch_size)
         expert_batches = self.amp_expert.feed_forward_generator(updates, mini_batch_size)
-        for batch, policy_pair, expert_pair in zip(
+        for batch, policy_windows, expert_windows in zip(
             self.storage.mini_batch_generator(self.num_mini_batches, self.num_learning_epochs),
             policy_batches,
             expert_batches,
@@ -195,21 +267,23 @@ class AMPPPO(PPO):
             else:
                 value_loss = (batch.returns - values).square().mean()
 
-            policy_states, policy_next_states = policy_pair
-            expert_states, expert_next_states = expert_pair
             with torch.no_grad():
-                # Accumulate raw features from both distributions before normalizing either one.
+                # Convert both complete raw window batches with the same AMPFeature transform.
+                policy_windows = self.amp_feature(policy_windows)
+                expert_windows = self.amp_feature(expert_windows)
+                # Accumulate expert and policy feature frames before normalizing either one.
                 self.amp_normalizer.update(
-                    torch.cat((policy_states, policy_next_states, expert_states, expert_next_states), dim=0)
+                    torch.cat(
+                        (policy_windows.flatten(0, 1), expert_windows.flatten(0, 1)),
+                        dim=0,
+                    )
                 )
-                policy_states = self.amp_normalizer(policy_states)
-                policy_next_states = self.amp_normalizer(policy_next_states)
-                expert_states = self.amp_normalizer(expert_states)
-                expert_next_states = self.amp_normalizer(expert_next_states)
-            policy_logits = self.discriminator(policy_states, policy_next_states)
-            expert_logits = self.discriminator(expert_states, expert_next_states)
+                policy_windows = self.amp_normalizer(policy_windows)
+                expert_windows = self.amp_normalizer(expert_windows)
+            policy_logits = self.discriminator(policy_windows)
+            expert_logits = self.discriminator(expert_windows)
             amp_loss = 0.5 * ((expert_logits - 1.0).square().mean() + (policy_logits + 1.0).square().mean())
-            grad_penalty = self.discriminator.gradient_penalty(expert_states, expert_next_states, coefficient=10.0)
+            grad_penalty = self.discriminator.gradient_penalty(expert_windows, coefficient=10.0)
             loss = (
                 surrogate_loss
                 + self.value_loss_coef * value_loss
@@ -307,4 +381,9 @@ class AMPPPO(PPO):
         """Build actor, critic, storage, and AMP components from the native runner config."""
         if cfg["algorithm"].get("amp_motion_files") is None:
             raise KeyError("AMPPPO requires algorithm.amp_motion_files")
+        robot = env.unwrapped.scene["robot"]
+        algorithm_cfg = dict(cfg["algorithm"])
+        algorithm_cfg["raw_joint_names"] = list(robot.joint_names)
+        algorithm_cfg["raw_body_names"] = list(robot.body_names)
+        cfg = {**cfg, "algorithm": algorithm_cfg}
         return PPO.construct_algorithm(obs, env, cfg, device)

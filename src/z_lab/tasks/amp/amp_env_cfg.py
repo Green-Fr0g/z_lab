@@ -176,33 +176,9 @@ class AmpObservationsCfg:
 
     @configclass
     class AmpCfg(ObsGroup):
-        body_pos_b = ObsTerm(
-            func=mdp.robot_body_pos_b,
-            params={
-                "anchor_cfg": SceneEntityCfg("robot", preserve_order=True),
-                "body_cfg": SceneEntityCfg("robot", preserve_order=True),
-            },
-        )
-        body_ori_b = ObsTerm(
-            func=mdp.robot_body_ori_b,
-            params={
-                "anchor_cfg": SceneEntityCfg("robot", preserve_order=True),
-                "body_cfg": SceneEntityCfg("robot", preserve_order=True),
-            },
-        )
-        body_lin_vel_b = ObsTerm(
-            func=mdp.robot_body_lin_vel_b,
-            params={
-                "anchor_cfg": SceneEntityCfg("robot", preserve_order=True),
-                "body_cfg": SceneEntityCfg("robot", preserve_order=True),
-            },
-        )
-        body_ang_vel_b = ObsTerm(
-            func=mdp.robot_body_ang_vel_b,
-            params={
-                "anchor_cfg": SceneEntityCfg("robot", preserve_order=True),
-                "body_cfg": SceneEntityCfg("robot", preserve_order=True),
-            },
+        amp_feature = ObsTerm(
+            func=mdp.amp_feature,
+            params={"asset_cfg": SceneEntityCfg("robot", preserve_order=True)},
         )
 
         def __post_init__(self):

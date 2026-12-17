@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+import torch
+
 from isaaclab.managers import SceneEntityCfg
 from isaaclab.utils.math import matrix_from_quat, quat_apply_inverse, subtract_frame_transforms
 
@@ -18,6 +20,28 @@ def _body_data(env: ManagerBasedEnv, anchor_cfg: SceneEntityCfg, body_cfg: Scene
     body_pos = asset.data.body_link_pos_w.torch[:, body_cfg.body_ids]
     body_quat = asset.data.body_link_quat_w.torch[:, body_cfg.body_ids]
     return asset, anchor_pos, anchor_quat, body_pos, body_quat
+
+
+def amp_feature(env: ManagerBasedEnv, asset_cfg: SceneEntityCfg = SceneEntityCfg("robot")):
+    """Pass the complete raw NPZ-like robot data to the AMP algorithm.
+
+    The vector concatenates, in order: all joint positions, all joint
+    velocities, all body positions, all body quaternions, all body linear
+    velocities, and all body angular velocities. Feature selection and
+    conversion are performed by the AMP loader's ``AMPFeature`` on retrieval.
+    """
+    data = env.scene[asset_cfg.name].data
+    return torch.cat(
+        (
+            data.joint_pos.torch.flatten(start_dim=1),
+            data.joint_vel.torch.flatten(start_dim=1),
+            data.body_link_pos_w.torch.flatten(start_dim=1),
+            data.body_link_quat_w.torch.flatten(start_dim=1),
+            data.body_link_lin_vel_w.torch.flatten(start_dim=1),
+            data.body_link_ang_vel_w.torch.flatten(start_dim=1),
+        ),
+        dim=-1,
+    )
 
 
 def robot_body_pos_b(env: ManagerBasedEnv, anchor_cfg: SceneEntityCfg, body_cfg: SceneEntityCfg):

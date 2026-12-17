@@ -5,8 +5,8 @@
 
 """Storage for the learning algorithms."""
 
-from .amp_loader import AMPLoader
+from .amp_loader import AMPFeature, AMPLoader
 from .amp_loader import ReplayBuffer as AMPReplayBuffer
 from .rollout_storage import RolloutStorage
 
-__all__ = ["AMPLoader", "AMPReplayBuffer", "RolloutStorage"]
+__all__ = ["AMPFeature", "AMPLoader", "AMPReplayBuffer", "RolloutStorage"]

@@ -292,3 +292,47 @@ def test_amp_critic_uses_robot_imu_offsets():
         assert cfg.observations.critic.base_lin_vel.params["offset"] == offset
         if hasattr(cfg.observations, "policy") and hasattr(cfg.observations.policy, "base_lin_vel"):
             assert cfg.observations.policy.base_lin_vel.params["offset"] == offset
+
+
+def test_amp_windows_use_strided_frames_and_pad_policy_resets(tmp_path):
+    from rsl_rl.storage import AMPLoader, AMPReplayBuffer
+
+    clip_len = 6
+    joint_pos = np.arange(clip_len, dtype=np.float32)[:, None]
+    joint_vel = np.zeros_like(joint_pos)
+    root_pos = np.zeros((clip_len, 2, 3), dtype=np.float32)
+    body_pos = np.zeros((clip_len, 2, 3), dtype=np.float32)
+    body_pos[:, 1, 0] = np.arange(clip_len, dtype=np.float32)
+    rotations = np.zeros((clip_len, 2, 4), dtype=np.float32)
+    rotations[..., 3] = 1.0
+    for name, length in (("long", clip_len), ("short", 1)):
+        np.savez(
+            tmp_path / f"{name}.npz",
+            fps=50,
+            dof_names=["j0"],
+            dof_positions=joint_pos[:length],
+            dof_velocities=joint_vel[:length],
+            body_names=["root", "link"],
+            body_positions=body_pos[:length],
+            body_rotations=rotations[:length],
+            body_linear_velocities=root_pos[:length],
+            body_angular_velocities=root_pos[:length],
+        )
+    feature = {"joints_names": ["j0"], "anchor_name": "root", "body_names": ["link"]}
+    loader = AMPLoader(tmp_path, feature, ["j0"], ["root", "link"], num_frames=3, frame_stride=2)
+    assert loader.motion_names == ["long"]
+    windows = loader.sample(8)
+    assert windows.shape == (8, 3, loader.raw_dim)
+    # Each expert window contains real strided frames with no repeated padding frame.
+    offsets = windows[..., 0] - windows[..., :1, 0]
+    torch.testing.assert_close(offsets[:, 1], torch.full((8,), 2.0))
+    torch.testing.assert_close(offsets[:, 2], torch.full((8,), 4.0))
+    assert loader.feature(windows).shape == (8, 3, loader.observation_dim)
+
+    policy = AMPReplayBuffer(loader.raw_dim, 8, num_frames=2, frame_stride=1)
+    for step in range(3):
+        policy.insert(torch.full((1, loader.raw_dim), float(step + 1)), torch.tensor([step == 1]))
+    assert policy.size == 3
+    torch.testing.assert_close(policy._windows[0, :, 0], torch.tensor([1.0, 1.0]))
+    torch.testing.assert_close(policy._windows[1, :, 0], torch.tensor([1.0, 2.0]))
+    torch.testing.assert_close(policy._windows[2, :, 0], torch.tensor([3.0, 3.0]))

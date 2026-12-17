@@ -57,14 +57,6 @@ class UnitreeG1AmpEnvCfg(AmpEnvCfg):
         self.observations.critic.body_ori_b.params["body_cfg"].body_names = self.amp_body_names
 
         # AMP discriminator related
-        self.observations.amp.body_pos_b.params["anchor_cfg"].body_names = [self.anchor_link_name]
-        self.observations.amp.body_pos_b.params["body_cfg"].body_names = self.amp_body_names
-        self.observations.amp.body_ori_b.params["anchor_cfg"].body_names = [self.anchor_link_name]
-        self.observations.amp.body_ori_b.params["body_cfg"].body_names = self.amp_body_names
-        self.observations.amp.body_lin_vel_b.params["anchor_cfg"].body_names = [self.anchor_link_name]
-        self.observations.amp.body_lin_vel_b.params["body_cfg"].body_names = self.amp_body_names
-        self.observations.amp.body_ang_vel_b.params["anchor_cfg"].body_names = [self.anchor_link_name]
-        self.observations.amp.body_ang_vel_b.params["body_cfg"].body_names = self.amp_body_names
 
         # ------------------------------rewards------------------------------
 
