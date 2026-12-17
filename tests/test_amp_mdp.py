@@ -3,12 +3,13 @@
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import numpy as np
 import torch
 
 from isaaclab.managers import SceneEntityCfg
-from isaaclab.utils.string import resolve_matching_names
 
 from z_lab.tasks.amp.config.g1_23.amp_env_cfg import UnitreeG123AmpEnvCfg
+from z_lab.tasks.amp.mdp.events import reset_from_motion_data
 
 
 def test_rewards_switch_only_during_delayed_failure():
@@ -19,7 +20,6 @@ def test_rewards_switch_only_during_delayed_failure():
         body_link_pos_w=SimpleNamespace(torch=torch.tensor([[[0.0, 0.0, 0.8]]] * 4)),
         body_link_lin_vel_w=SimpleNamespace(torch=torch.zeros(4, 1, 3)),
         body_link_ang_vel_w=SimpleNamespace(torch=torch.zeros(4, 1, 3)),
-        default_root_state=torch.tensor([[0.0, 0.0, 0.8]] * 4),
     )
     env = SimpleNamespace(
         scene={"robot": SimpleNamespace(data=data)},
@@ -36,32 +36,21 @@ def test_rewards_switch_only_during_delayed_failure():
                 value.body_ids = [0]
         torch.testing.assert_close(term.func(env, **term.params), torch.tensor([1.0, 0.0, 1.0, 1.0]))
 
-    height_term = cfg.rewards.track_root_height
-    height_term.params["asset_cfg"].body_ids = [0]
-    torch.testing.assert_close(height_term.func(env, **height_term.params), torch.tensor([0.0, 3.5, 0.0, 0.0]))
-    env.termination_manager = SimpleNamespace()
-    torch.testing.assert_close(height_term.func(env, **height_term.params), torch.zeros(4))
 
-
-def test_undesired_contacts_excludes_ankles():
-    """Foot support is allowed while knee contact still incurs the configured penalty."""
+def test_self_collision_penalty_uses_robot_pairs():
+    """Ground contact is allowed while a robot pair above the force threshold is penalized."""
     cfg = UnitreeG123AmpEnvCfg()
-    term = cfg.rewards.undesired_contacts
-    sensor_cfg = term.params["sensor_cfg"]
-    body_names = [
-        "left_ankle_pitch_link",
-        "left_ankle_roll_link",
-        "right_ankle_pitch_link",
-        "right_ankle_roll_link",
-        "left_knee_link",
-        "torso_link",
-    ]
-    sensor_cfg.body_ids, _ = resolve_matching_names(sensor_cfg.body_names, body_names)
-    forces = torch.zeros(2, 4, len(body_names), 3)
-    forces[:, :, :4, 2] = 100.0
-    forces[1, 0, 4, 2] = 11.0
-    data = SimpleNamespace(net_normal_forces_w_history=SimpleNamespace(torch=forces))
-    env = SimpleNamespace(scene=SimpleNamespace(sensors={"contact_forces": SimpleNamespace(data=data)}))
+    term = cfg.rewards.self_collisions
+    pair_forces = torch.zeros(2, 4, 3, 3, 3)
+    pair_forces[1, 0, 1, 2, 2] = 11.0
+    total_forces = pair_forces.sum(dim=3)
+    total_forces[:, :, 0, 2] += 100.0
+    total_forces[0, 0, 1, 2] += 50.0
+    data = SimpleNamespace(
+        force_matrix_w_history=SimpleNamespace(torch=pair_forces),
+        net_normal_forces_w_history=SimpleNamespace(torch=total_forces),
+    )
+    env = SimpleNamespace(scene={"contact_forces": SimpleNamespace(data=data)})
     reward = term.weight * term.func(env, **term.params)
     torch.testing.assert_close(reward, torch.tensor([0.0, -0.1]))
 
@@ -69,7 +58,7 @@ def test_undesired_contacts_excludes_ankles():
 def test_recovery_assistance_delays_start_and_decay_without_restarting_on_reset():
     """Delay assistance globally while preserving recovery-only world-up forces."""
     cfg = UnitreeG123AmpEnvCfg().events.recovery_assist
-    cfg.params.update(initial_force=400.0, start_steps=100, decay_steps=100)
+    cfg.params.update(initial_force=400.0, start_steps=100, duration_steps=100)
     cfg.params["asset_cfg"].body_ids = [1]
     composer = SimpleNamespace(set_forces_and_torques_index=Mock())
     asset = SimpleNamespace(permanent_wrench_composer=composer)
@@ -102,112 +91,115 @@ def test_recovery_assistance_delays_start_and_decay_without_restarting_on_reset(
     torch.testing.assert_close(applied["forces"], torch.zeros(1, 1, 3))
 
 
-def test_upright_cost_uses_torso_tilt_and_only_penalizes_delayed_recovery():
-    """Penalize torso tilt near standing height only during delayed recovery."""
+def test_shoulder_recovery_height_uses_both_shoulders_and_local_ground():
     cfg = UnitreeG123AmpEnvCfg()
-    term = cfg.rewards.track_body_upright
-    body_names = ["pelvis", "torso_link"]
-    for name in ("body_cfg", "height_cfg"):
-        selector = term.params[name]
-        selector.body_ids, _ = resolve_matching_names(selector.body_names, body_names)
-
-    # Upright, forward 30/90/180 deg, sideways 90 deg, yaw 90 deg, low/high horizontal.
-    quat = torch.tensor(
-        [
-            [0.0, 0.0, 0.0, 1.0],
-            [0.0, 0.2588190451, 0.0, 0.9659258263],
-            [0.0, 0.7071067812, 0.0, 0.7071067812],
-            [0.0, 1.0, 0.0, 0.0],
-            [0.7071067812, 0.0, 0.0, 0.7071067812],
-            [0.0, 0.0, 0.7071067812, 0.7071067812],
-            [0.0, 0.7071067812, 0.0, 0.7071067812],
-            [0.0, 0.7071067812, 0.0, 0.7071067812],
-        ]
-    )
-    positions = torch.zeros(8, 2, 3)
-    half_height_offset = 0.2 * torch.log(torch.tensor(2.0)).sqrt()
-    positions[:, 0, 2] = torch.tensor([0.8] * 6 + [0.8 - half_height_offset, 0.8 + half_height_offset])
-    positions[:, 1, 2] = 1.0
-    data = SimpleNamespace(
-        body_link_quat_w=SimpleNamespace(torch=torch.stack((torch.roll(quat, 1, 0), quat), dim=1)),
-        body_link_pos_w=SimpleNamespace(torch=positions),
-        default_root_state=torch.tensor([[0.0, 0.0, 0.8]] * 8),
+    term = cfg.rewards.track_shoulder_height
+    term.params["asset_cfg"].body_ids = [1, 2]
+    target = term.params["target_height"]
+    positions = torch.zeros(3, 3, 3)
+    positions[:, 1:, 2] = torch.tensor([[target - 0.4, target], [target - 0.4, target], [target + 0.6, target + 1.4]])
+    data = SimpleNamespace(body_link_pos_w=SimpleNamespace(torch=positions))
+    scene = _RewardScene(
+        robot=SimpleNamespace(data=data), env_origins=torch.tensor([[0.0, 0.0, 0.0]] * 2 + [[0.0, 0.0, 1.0]])
     )
     env = SimpleNamespace(
-        scene={"robot": SimpleNamespace(data=data)},
+        scene=scene,
         termination_manager=SimpleNamespace(
-            _delay_env_mask=torch.ones(8, dtype=torch.bool),
-            _delay_counters=torch.ones(8, dtype=torch.long),
+            _delay_env_mask=torch.tensor([True, True, True]),
+            _delay_counters=torch.tensor([1, 0, 1]),
         ),
     )
-    reward = term.func(env, **term.params)
-    assert reward.shape == (8,)
-    assert torch.isfinite(reward).all()
-    assert torch.all((reward >= 0.0) & (reward <= 1.0))
-    assert reward[0] < reward[1] < reward[2]
-    torch.testing.assert_close(reward[[0, 5]], torch.zeros(2))
-    torch.testing.assert_close(reward[1], torch.tensor(0.1339746))
-    torch.testing.assert_close(reward[[2, 3, 4]], torch.ones(3), atol=1.0e-6, rtol=0.0)
-    torch.testing.assert_close(reward[6:], torch.full((2,), 0.25))
-    torch.testing.assert_close(term.weight * reward[2], torch.tensor(-1.5))
-
-    # A recovery-enabled environment without a pending failure receives no recovery reward.
-    env.termination_manager._delay_counters.zero_()
-    torch.testing.assert_close(term.func(env, **term.params), torch.zeros(8))
-    env.termination_manager._delay_counters.fill_(1)
-    env.termination_manager._delay_env_mask.zero_()
-    torch.testing.assert_close(term.func(env, **term.params), torch.zeros(8))
+    expected = torch.tensor([-4.0 / 9.0, -torch.inf, 0.0]).exp() * 3.5
+    torch.testing.assert_close(term.func(env, **term.params), expected)
     env.termination_manager = SimpleNamespace()
-    torch.testing.assert_close(term.func(env, **term.params), torch.zeros(8))
+    assert not term.func(env, **term.params).any()
 
 
-def test_upright_height_gate_strengthens_posture_without_rewarding_a_lower_height():
-    """Posture fades faster at low height without creating a lower-height optimum."""
+class _RewardScene(dict):
+    def __init__(self, env_origins, **entities):
+        super().__init__(entities)
+        self.env_origins = env_origins
+
+
+def test_root_displacement_is_horizontal_and_partial_reset_clears_only_its_history():
     cfg = UnitreeG123AmpEnvCfg()
-    height_term = cfg.rewards.track_root_height
-    upright_term = cfg.rewards.track_body_upright
-    for term in (height_term, upright_term):
-        for value in term.params.values():
-            if isinstance(value, SceneEntityCfg):
-                value.body_ids = [0]
-
-    heights = torch.linspace(0.2, 1.4, 121)
-    num_envs = heights.numel()
-    positions = torch.zeros(num_envs, 1, 3)
-    positions[:, 0, 2] = heights
-    quats = torch.zeros(num_envs, 1, 4)
-    quats[:, :, 3] = 1.0
+    term = cfg.rewards.root_xy_movement
+    root_height = 0.8
+    origins = torch.zeros(4, 3)
+    origins[3, 2] = 1.0
+    positions = origins.clone()
+    positions[3, 2] += root_height
     data = SimpleNamespace(
-        body_link_quat_w=SimpleNamespace(torch=quats),
-        body_link_pos_w=SimpleNamespace(torch=positions),
-        default_root_state=torch.tensor([[0.0, 0.0, 0.8]] * num_envs),
+        root_link_pos_w=SimpleNamespace(torch=positions),
+        default_root_pose=SimpleNamespace(torch=torch.tensor([[0.0, 0.0, root_height, 0.0, 0.0, 0.0, 1.0]] * 4)),
     )
     env = SimpleNamespace(
-        scene={"robot": SimpleNamespace(data=data)},
+        scene=_RewardScene(robot=SimpleNamespace(data=data), env_origins=origins),
+        num_envs=4,
+        device="cpu",
         termination_manager=SimpleNamespace(
-            _delay_env_mask=torch.ones(num_envs, dtype=torch.bool),
-            _delay_counters=torch.ones(num_envs, dtype=torch.long),
+            _delay_env_mask=torch.ones(4, dtype=torch.bool),
+            _delay_counters=torch.tensor([1, 1, 0, 1]),
         ),
     )
+    cost = term.func(term, env)
+    assert not cost(env, **term.params).any()
 
-    # Include an upright, bent, horizontal, and inverted torso at each height.
-    for pitch in (0.0, torch.pi / 4, torch.pi / 2, torch.pi):
-        quats[:, :, 1] = torch.sin(torch.tensor(pitch / 2))
-        quats[:, :, 3] = torch.cos(torch.tensor(pitch / 2))
-        height_reward = height_term.weight * height_term.func(env, **height_term.params)
-        posture_reward = upright_term.weight * upright_term.func(env, **upright_term.params)
-        total = height_reward + posture_reward
-        assert torch.isfinite(total).all()
-        assert torch.all((total >= 0.0) & (total <= 3.5 + 1.0e-6))
-        assert torch.all(posture_reward <= 0.0)
-        assert torch.all(torch.diff(total[:61]) >= -1.0e-6)
-        assert torch.all(torch.diff(total[60:]) <= 1.0e-6)
-        assert posture_reward[20].abs() < 0.01 * height_reward[20]  # pelvis at 0.4 m
-        if pitch == 0.0:
-            torch.testing.assert_close(posture_reward, torch.zeros_like(posture_reward))
-            torch.testing.assert_close(total[60], torch.tensor(3.5))
-        if pitch == torch.pi / 2:
-            torch.testing.assert_close(total[60], torch.tensor(2.0))
+    positions[:, 0] += 0.3
+    positions[:3, 2] += 0.2
+    torch.testing.assert_close(cost(env, **term.params), torch.tensor([0.3, 0.3, 0.0, 0.0]))
+
+    cost.reset(torch.tensor([0]))
+    positions[:, 1] += 0.4
+    torch.testing.assert_close(cost(env, **term.params), torch.tensor([0.0, 0.4, 0.0, 0.0]))
+
+
+def test_motion_reset_respects_recovery_split_and_joint_subset(tmp_path):
+    for name, height in (("walk", 1.0), ("getup", 2.0)):
+        np.savez(
+            tmp_path / f"{name}.npz",
+            body_names=["other", "root"],
+            dof_names=["unused", "right", "left"],
+            body_positions=[[[0.0, 0.0, 100.0], [7.0, -3.0, height]]],
+            body_rotations=[[[0.0, 0.0, 0.0, 1.0]] * 2],
+            body_linear_velocities=[[[0.0, 0.0, 0.0]] * 2],
+            body_angular_velocities=[[[0.0, 0.0, 0.0]] * 2],
+            dof_positions=[[0.0, height + 2, height + 1]],
+            dof_velocities=[[0.0, height + 4, height + 3]],
+        )
+    asset = SimpleNamespace(
+        joint_names=["unused", "left", "right"],
+        data=SimpleNamespace(
+            soft_joint_pos_limits=SimpleNamespace(torch=torch.tensor([[-10.0, 10.0]]).expand(3, 3, 2))
+        ),
+        write_root_link_pose_to_sim_index=Mock(),
+        write_root_link_velocity_to_sim_index=Mock(),
+        write_joint_state_to_sim_index=Mock(),
+    )
+    selector = SceneEntityCfg("robot")
+    selector.joint_ids = [2, 1]
+    env = SimpleNamespace(
+        scene=_RewardScene(robot=asset, env_origins=torch.tensor([[0.0, 0.0, 0.0]] * 2 + [[1.0, 2.0, 3.0]])),
+        num_envs=3,
+        device="cpu",
+        termination_manager=SimpleNamespace(_delay_env_mask=torch.tensor([True, True, False])),
+    )
+    env_ids = torch.tensor([2, 0])
+    reset_from_motion_data(env, env_ids, str(tmp_path), "root", selector, ("getup",))
+    torch.testing.assert_close(env.amp_recovery_env_mask, torch.tensor([True, False, False]))
+    writes = asset.write_root_link_pose_to_sim_index.call_args.kwargs
+    torch.testing.assert_close(writes["env_ids"], env_ids)
+    torch.testing.assert_close(writes["root_pose"][:, :3], torch.tensor([[1.0, 2.0, 4.0], [0.0, 0.0, 2.0]]))
+    writes = asset.write_joint_state_to_sim_index.call_args.kwargs
+    torch.testing.assert_close(writes["env_ids"], env_ids)
+    assert writes["joint_ids"] == [2, 1]
+    torch.testing.assert_close(writes["position"], torch.tensor([[3.0, 2.0], [4.0, 3.0]]))
+    torch.testing.assert_close(writes["velocity"], torch.tensor([[5.0, 4.0], [6.0, 5.0]]))
+
+    reset_from_motion_data(env, env_ids[:1], str(tmp_path), "root", selector, ("walk",))
+    root_pose = asset.write_root_link_pose_to_sim_index.call_args.kwargs["root_pose"]
+    torch.testing.assert_close(root_pose[:, 2], torch.tensor([5.0]))
+    torch.testing.assert_close(env.amp_recovery_env_mask, torch.tensor([True, False, False]))
 
 
 def test_velocity_curriculum_reaches_limits_without_compounding():
@@ -250,3 +242,53 @@ def test_velocity_curriculum_reaches_limits_without_compounding():
     env.common_step_counter = 50
     update(env, [0], **curriculum.params)
     assert term.cfg.ranges.lin_vel_x == (-1.25, 2.5)
+
+
+def test_imu_lin_vel_rotates_site_offset_into_world_lever_arm():
+    """IMU linear velocity matches a site sensor offset in the root-link frame."""
+    from z_lab.tasks.locomotion.mdp.observations import imu_ang_vel_b, imu_lin_vel_b
+
+    s = 2.0**-0.5
+    data = SimpleNamespace(
+        root_link_quat_w=SimpleNamespace(torch=torch.tensor([[0.0, 0.0, s, s]])),
+        root_link_lin_vel_w=SimpleNamespace(torch=torch.tensor([[1.0, 0.0, 0.0]])),
+        root_link_ang_vel_w=SimpleNamespace(torch=torch.tensor([[0.0, 0.0, 1.0]])),
+        root_link_ang_vel_b=SimpleNamespace(torch=torch.tensor([[0.0, 0.0, 1.0]])),
+    )
+    env = SimpleNamespace(scene={"robot": SimpleNamespace(data=data)})
+    asset_cfg = SimpleNamespace(name="robot")
+    # Body +X site is world +Y at 90 deg yaw; omega x r cancels the +X link velocity.
+    torch.testing.assert_close(imu_lin_vel_b(env, asset_cfg, offset=(1.0, 0.0, 0.0)), torch.zeros(1, 3))
+    torch.testing.assert_close(imu_ang_vel_b(env, asset_cfg), torch.tensor([[0.0, 0.0, 1.0]]))
+
+
+def test_amp_critic_uses_robot_imu_offsets():
+    from z_lab.assets.robots.g1 import G1_IMU_OFFSET
+    from z_lab.assets.robots.g1_23 import G1_23DOF_IMU_OFFSET
+    from z_lab.assets.robots.dr02 import DR02_IMU_OFFSET
+    from z_lab.tasks.amp.config.dr02.amp_env_cfg import DR02AmpEnvCfg
+    from z_lab.tasks.amp.config.g1.amp_env_cfg import UnitreeG1AmpEnvCfg
+
+    from z_lab.tasks.locomotion.config.dr02.velocity_env_cfg import DR02VelocityEnvCfg
+    from z_lab.tasks.locomotion.config.g1.velocity_env_cfg import UnitreeG1VelocityEnvCfg
+    from z_lab.tasks.locomotion.config.g1_23dof.velocity_env_cfg import UnitreeG123VelocityEnvCfg
+    from z_lab.tasks.mimic.config.dr02.tracking_env_cfg import DR02MimicEnvCfg
+    from z_lab.tasks.mimic.config.g1.tracking_env_cfg import G1MimicEnvCfg
+    from z_lab.tasks.mimic.config.g1_23.tracking_env_cfg import G1_23DOFMimicEnvCfg
+
+    cases = (
+        (UnitreeG1AmpEnvCfg, G1_IMU_OFFSET),
+        (UnitreeG123AmpEnvCfg, G1_23DOF_IMU_OFFSET),
+        (DR02AmpEnvCfg, DR02_IMU_OFFSET),
+        (UnitreeG1VelocityEnvCfg, G1_IMU_OFFSET),
+        (UnitreeG123VelocityEnvCfg, G1_23DOF_IMU_OFFSET),
+        (DR02VelocityEnvCfg, DR02_IMU_OFFSET),
+        (G1MimicEnvCfg, G1_IMU_OFFSET),
+        (G1_23DOFMimicEnvCfg, G1_23DOF_IMU_OFFSET),
+        (DR02MimicEnvCfg, DR02_IMU_OFFSET),
+    )
+    for cfg_cls, offset in cases:
+        cfg = cfg_cls()
+        assert cfg.observations.critic.base_lin_vel.params["offset"] == offset
+        if hasattr(cfg.observations, "policy") and hasattr(cfg.observations.policy, "base_lin_vel"):
+            assert cfg.observations.policy.base_lin_vel.params["offset"] == offset

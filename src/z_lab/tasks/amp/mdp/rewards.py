@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 
 import torch
 
-from isaaclab.managers import SceneEntityCfg
+from isaaclab.managers import ManagerTermBase, RewardTermCfg, SceneEntityCfg
 from isaaclab.utils.math import quat_apply, quat_apply_inverse, yaw_quat
 
 if TYPE_CHECKING:
@@ -88,61 +88,46 @@ def body_ang_vel_xy_l2(
     return _scale_delayed_reward(env, reward, mask_delay, delay_env_rew_ratio)
 
 
-def track_root_height(
+def track_shoulder_height(
     env: ManagerBasedRLEnv,
-    std: float,
     asset_cfg: SceneEntityCfg,
+    target_height: float,
+    std: float,
     mask_delay: bool = False,
     delay_env_rew_ratio: float = 1.0,
 ) -> torch.Tensor:
-    """Reward standing height only during delayed recovery, as in AMP_mjlab."""
-    asset = env.scene[asset_cfg.name]
-    target = asset.data.default_root_state[:, 2]
-    height = asset.data.body_link_pos_w.torch[:, asset_cfg.body_ids[0], 2]
-    reward = torch.exp(-torch.square(target - height) / std**2)
+    """Reward tracking the mean standing shoulder height during delayed recovery."""
+    positions = env.scene[asset_cfg.name].data.body_link_pos_w.torch[:, asset_cfg.body_ids]
+    height = positions[..., 2].mean(dim=1) - env.scene.env_origins[:, 2]
+    reward = torch.exp(-(height - target_height).square() / std**2)
     mask = _delayed_failure_mask(env) if mask_delay else None
     if mask is None:
         return torch.zeros_like(reward)
     return torch.where(mask, reward * delay_env_rew_ratio, torch.zeros_like(reward))
 
 
-def track_body_upright(
-    env: ManagerBasedRLEnv,
-    height_std: float,
-    body_cfg: SceneEntityCfg,
-    height_cfg: SceneEntityCfg,
-    height_power: float = 2.0,
-    mask_delay: bool = False,
-    delay_env_rew_ratio: float = 1.0,
-) -> torch.Tensor:
-    """Return a height-gated torso tilt cost for use with a negative reward weight.
+class RootXYMovementBeforeStand(ManagerTermBase):
+    """Penalize horizontal root displacement during recovery before regaining standing height."""
 
-    Return ``(1 - max(0, cos(tilt))) * H**height_power``, where H is an exponential
-    height kernel with width height_std [m]. A power greater than one makes
-    the cost fade faster than the standard height kernel away from target height.
-    Upright costs zero; horizontal and inverted torsos cost one at target height.
-    Yaw has no effect. The configured negative weight turns this cost into a penalty.
+    def __init__(self, cfg: RewardTermCfg, env: ManagerBasedRLEnv):
+        super().__init__(cfg, env)
+        self._previous_xy = torch.zeros((env.num_envs, 2), device=env.device)
+        self._has_previous = torch.zeros(env.num_envs, device=env.device, dtype=torch.bool)
 
-    body_cfg selects the torso's local +Z axis; height_cfg selects the root
-    position, compared against its asset's default root height. Both selectors
-    use their first body. This term does not alter the separate height reward.
-    Emit shape (num_envs,) only during delayed recovery when mask_delay is enabled.
-    """
-    if height_std <= 0.0 or height_power <= 1.0:
-        raise ValueError("Upright height_std must be positive and height_power must be greater than one")
-    asset = env.scene[body_cfg.name]
-    quat = asset.data.body_link_quat_w.torch[:, body_cfg.body_ids[0]]
-    up = torch.zeros_like(quat[:, :3])
-    up[:, 2] = 1.0
-    body_up_w = quat_apply(quat, up)
-    tilt_cost = 1.0 - body_up_w[:, 2].clamp(0.0, 1.0)
+    def reset(self, env_ids: torch.Tensor | slice | None = None) -> None:
+        self._has_previous[slice(None) if env_ids is None else env_ids] = False
 
-    height_asset = env.scene[height_cfg.name]
-    target = height_asset.data.default_root_state[:, 2]
-    height = height_asset.data.body_link_pos_w.torch[:, height_cfg.body_ids[0], 2]
-    height_gate = torch.exp(-height_power * torch.square(target - height) / height_std**2)
-    reward = tilt_cost * height_gate
-    mask = _delayed_failure_mask(env) if mask_delay else None
-    if mask is None:
-        return torch.zeros_like(reward)
-    return torch.where(mask, reward * delay_env_rew_ratio, torch.zeros_like(reward))
+    def __call__(self, env: ManagerBasedRLEnv, asset_cfg: SceneEntityCfg, stand_threshold: float) -> torch.Tensor:
+        data = env.scene[asset_cfg.name].data
+        position = data.root_link_pos_w.torch
+        xy = position[:, :2]
+        cost = (xy - self._previous_xy).norm(dim=-1)
+        height = position[:, 2] - env.scene.env_origins[:, 2]
+        target_height = data.default_root_pose.torch[:, 2]
+        before_stand = (height - target_height).abs() > stand_threshold
+        active = self._has_previous & before_stand
+        self._previous_xy.copy_(xy)
+        self._has_previous.fill_(True)
+
+        mask = _delayed_failure_mask(env)
+        return torch.zeros_like(cost) if mask is None else torch.where(mask & active, cost, 0.0)

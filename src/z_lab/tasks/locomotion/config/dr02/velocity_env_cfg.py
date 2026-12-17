@@ -1,6 +1,6 @@
 from isaaclab.utils import configclass
 
-from z_lab.assets.robots.dr02 import DR02_ANCHOR_LINK_NAME, DR02_CFG, DR02_DOF_ORDER, DR02_ROOT_LINK_NAME
+from z_lab.assets.robots.dr02 import DR02_ANCHOR_LINK_NAME, DR02_CFG, DR02_DOF_ORDER, DR02_IMU_OFFSET, DR02_ROOT_LINK_NAME
 from z_lab.tasks.locomotion.locomotion_env_cfg import LocomotionEnvCfg
 
 
@@ -55,6 +55,7 @@ class DR02VelocityEnvCfg(LocomotionEnvCfg):
         self.actions.joint_position.joint_names = self.joint_names
 
         # ------------------------------observations------------------------------
+        self.observations.critic.base_lin_vel.params["offset"] = DR02_IMU_OFFSET
         self.observations.policy.joint_pos_rel.params["asset_cfg"].joint_names = self.joint_names
         self.observations.policy.joint_vel_rel.params["asset_cfg"].joint_names = self.joint_names
         self.observations.critic.joint_pos_rel.params["asset_cfg"].joint_names = self.joint_names

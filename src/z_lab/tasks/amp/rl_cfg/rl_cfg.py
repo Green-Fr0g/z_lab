@@ -35,6 +35,9 @@ class RslRlAMPPpoAlgorithmCfg(RslRlPpoAlgorithmCfg):
     amp_replay_buffer_size: int = 100_000
     """Maximum number of motion transitions stored in the replay buffer."""
 
+    amp_num_preload_transitions: int = 0
+    """Size of the fixed expert transition pool. Zero samples directly from the clips."""
+
     amp_discr_hidden_dims: list[int] = [1024, 512, 256]
     """Hidden layer sizes of the motion discriminator."""
 

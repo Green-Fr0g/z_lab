@@ -9,6 +9,7 @@ from z_lab.assets.robots.g1 import (
     G1_AMP_LINK_NAMES,
     G1_ANCHOR_LINK_NAME,
     G1_CFG,
+    G1_IMU_OFFSET,
     G1_ROOT_LINK_NAME,
 )
 from z_lab.tasks.amp.amp_env_cfg import AmpEnvCfg
@@ -26,6 +27,8 @@ class UnitreeG1AmpEnvCfg(AmpEnvCfg):
     anchor_link_name = G1_ANCHOR_LINK_NAME
     root_link_name = G1_ROOT_LINK_NAME
     foot_links = ["left_ankle_roll_link", "right_ankle_roll_link"]
+    shoulder_links = ["left_shoulder_roll_link", "right_shoulder_roll_link"]
+    standing_shoulder_height = 1.089
     amp_action_scale = G1_ACTION_SCALE
 
     def __post_init__(self):
@@ -45,6 +48,7 @@ class UnitreeG1AmpEnvCfg(AmpEnvCfg):
         self.observations.actor.joint_vel.params["asset_cfg"].joint_names = self.joint_names
 
         # critic related
+        self.observations.critic.base_lin_vel.params["offset"] = G1_IMU_OFFSET
         self.observations.critic.joint_pos.params["asset_cfg"].joint_names = self.joint_names
         self.observations.critic.joint_vel.params["asset_cfg"].joint_names = self.joint_names
         self.observations.critic.body_pos_b.params["anchor_cfg"].body_names = [self.anchor_link_name]
@@ -69,39 +73,34 @@ class UnitreeG1AmpEnvCfg(AmpEnvCfg):
         self.rewards.track_anchor_angular_velocity.weight = 1.0
         self.rewards.track_anchor_linear_velocity.params["delay_env_rew_ratio"] = 0.0
         self.rewards.track_anchor_angular_velocity.params["delay_env_rew_ratio"] = 0.0
-        self.rewards.track_root_height.weight = 1.0
-        self.rewards.track_body_upright.weight = -1.5
+        self.rewards.track_shoulder_height.weight = 1.0
+        self.rewards.root_xy_movement.weight = -1.0
         self.rewards.body_ang_vel_xy_l2.weight = 0.5
-        self.rewards.track_root_height.params["delay_env_rew_ratio"] = 3.5
         self.rewards.body_ang_vel_xy_l2.params["delay_env_rew_ratio"] = 0.0
         self.rewards.joint_acc_l2.weight = -2.5e-7
         self.rewards.joint_pos_limits.weight = -10.0
         self.rewards.action_rate_l2.weight = -0.01
-        self.rewards.feet_slide.weight = -0.25
-        self.rewards.undesired_contacts.weight = -0.1
+        self.rewards.foot_slip.weight = -0.25
+        self.rewards.self_collisions.weight = -0.1
 
         # ------------------------------params------------------------------
 
         self.rewards.track_anchor_linear_velocity.params["anchor_cfg"].body_names = [self.anchor_link_name]
         self.rewards.track_anchor_angular_velocity.params["anchor_cfg"].body_names = [self.anchor_link_name]
-        self.rewards.track_root_height.params["asset_cfg"].body_names = [self.root_link_name]
-        self.rewards.track_body_upright.params["body_cfg"].body_names = [self.anchor_link_name]
-        self.rewards.track_body_upright.params["height_cfg"].body_names = [self.root_link_name]
         self.rewards.body_ang_vel_xy_l2.params["body_cfg"].body_names = [self.root_link_name]
-        self.rewards.track_root_height.params["std"] = 0.2
-        self.rewards.track_body_upright.params["height_std"] = 0.2
+        self.rewards.track_shoulder_height.params["asset_cfg"].body_names = self.shoulder_links
+        self.rewards.track_shoulder_height.params["target_height"] = self.standing_shoulder_height
         self.rewards.joint_pos_limits.params["asset_cfg"].joint_names = self.joint_names
-        self.rewards.feet_slide.params["asset_cfg"].body_names = self.foot_links
-        self.rewards.feet_slide.params["sensor_cfg"].body_names = self.foot_links
-        self.rewards.undesired_contacts.params["sensor_cfg"].body_names = ["(?!.*ankle).*"]
+        self.rewards.foot_slip.params["asset_cfg"].body_names = self.foot_links
+        self.rewards.foot_slip.params["sensor_cfg"].body_names = self.foot_links
+        self.rewards.foot_slip.params["offset"] = (0.04, 0.0, -0.037)
 
         # ------------------------------events------------------------------
 
-        self.events.init_motion_loader.params["motion_dir"] = str(MOTION_DIR)
-        self.events.init_motion_loader.params["recovery_motion_names"] = (RECOVERY_CLIP_NAME,)
         self.events.reset_from_motion.params["motion_dir"] = str(MOTION_DIR)
         self.events.reset_from_motion.params["recovery_motion_names"] = (RECOVERY_CLIP_NAME,)
         self.events.reset_from_motion.params["root_name"] = self.root_link_name
+        self.events.base_com.params["asset_cfg"].body_names = [self.anchor_link_name]
         self.events.recovery_assist.params["asset_cfg"].body_names = [self.anchor_link_name]
         self.events.recovery_assist.params["initial_force"] = 200.0
         self.events.recovery_assist.params["start_steps"] = 1000 * 24

@@ -41,6 +41,7 @@ class AMPPPO(PPO):
         amp_head_weight_decay: float = 0.1,
         amp_exclude_motion_names: tuple[str, ...] = (),
         amp_min_std: float = 0.05,
+        amp_num_preload_transitions: int = 0,
         **ppo_cfg: Any,
     ) -> None:
         """Initialize PPO and its expert-motion discriminator components."""
@@ -54,6 +55,7 @@ class AMPPPO(PPO):
             amp_anchor_name,
             device=self.device,
             exclude_motion_names=amp_exclude_motion_names,
+            num_preload_transitions=amp_num_preload_transitions,
         )
         amp_obs = storage.observations["amp"]
         if amp_obs.shape[-1] != self.amp_expert.observation_dim:
@@ -106,13 +108,11 @@ class AMPPPO(PPO):
         if self._amp_state is None:
             raise RuntimeError("AMPPPO.act must be called before process_env_step")
         next_amp = obs["amp"].detach().clone()
-        final_obs = extras.get("final_obs")
-        if final_obs is not None and torch.any(dones):
-            final_amp = final_obs["amp"] if isinstance(final_obs, (dict, TensorDict)) else None
-            if final_amp is None:
-                raise KeyError("extras['final_obs'] must contain the 'amp' observation group")
-            done_mask = dones.bool().reshape(-1)
-            next_amp[done_mask] = final_amp[done_mask]
+        # Auto-reset happens before obs is computed, so use pre-step AMP features
+        # as the terminal observation approximation (matches upstream AMP mjlab).
+        done_mask = dones.bool().reshape(-1)
+        if torch.any(done_mask):
+            next_amp[done_mask] = self._amp_state[done_mask]
 
         self.amp_replay_buffer.insert(self._amp_state, next_amp)
         amp_reward = self.discriminator.reward(

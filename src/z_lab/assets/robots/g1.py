@@ -136,6 +136,7 @@ G1_DOF_ORDER = [
 G1_AMP_DOF_ORDER = G1_DOF_ORDER
 
 G1_ROOT_LINK_NAME = "pelvis"
+G1_IMU_OFFSET = (0.04525, 0.0, -0.08339)  # pelvis/imu_in_pelvis in pelvis frame
 G1_ANCHOR_LINK_NAME = "torso_link"
 G1_MIMIC_LINK_NAMES = [
     "pelvis",

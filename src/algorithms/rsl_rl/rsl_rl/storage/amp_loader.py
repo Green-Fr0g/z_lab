@@ -7,11 +7,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
-from pathlib import Path
-
 import numpy as np
 import torch
+from collections.abc import Iterable
+from pathlib import Path
 
 from isaaclab.utils.math import matrix_from_quat, quat_apply_inverse, subtract_frame_transforms
 
@@ -72,7 +71,8 @@ class AMPLoader:
             relative_pos, relative_rot = subtract_frame_transforms(
                 anchor_pos.expand_as(body_pos), anchor_rot.expand_as(body_rot), body_pos, body_rot
             )
-            relative_ori = matrix_from_quat(relative_rot)[..., :2].flatten(start_dim=1)
+            # Match the online observations' body X/Y axes in anchor coordinates.
+            relative_ori = matrix_from_quat(relative_rot)[..., :, :2].flatten(start_dim=1)
             body_linear = quat_apply_inverse(body_rot, linear.index_select(1, body_ids))
             body_angular = quat_apply_inverse(body_rot, angular.index_select(1, body_ids))
             observations = torch.cat(

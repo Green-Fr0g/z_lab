@@ -41,7 +41,8 @@ def robot_body_ori_b(env: ManagerBasedEnv, anchor_cfg: SceneEntityCfg, body_cfg:
         body_pos,
         body_quat,
     )
-    return matrix_from_quat(ori_b)[..., :2].reshape(env.num_envs, -1)
+    # The first two columns express the body X/Y axes in anchor coordinates.
+    return matrix_from_quat(ori_b)[..., :, :2].reshape(env.num_envs, -1)
 
 
 def robot_body_lin_vel_b(env: ManagerBasedEnv, anchor_cfg: SceneEntityCfg, body_cfg: SceneEntityCfg):
