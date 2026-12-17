@@ -100,7 +100,7 @@ override-dependencies = [
 allow-direct-references = true
 
 [tool.hatch.build]
-exclude = ["/assets/motions/amp/*/npz"]
+exclude = ["/assets/motions/amp/*/npz", "/src/z_lab/tasks/amp/config/*/motion"]
 
 [tool.hatch.build.targets.sdist]
 include = ["/src/z_lab", "/assets", "/LICENSE", "/README.md"]

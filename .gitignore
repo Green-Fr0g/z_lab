@@ -13,6 +13,8 @@ outputs/
 videos/
 wandb/
 /assets/motions/amp/*/npz/*.npz
+/src/z_lab/tasks/amp/config/*/motion/**/*.npz
+/src/z_lab/tasks/mimic/config/*/motion/dance.npz
 
 
 .vscode/

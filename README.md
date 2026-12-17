@@ -114,7 +114,7 @@ uv run tensorboard --logdir logs
             └── config/{g1,g1_23dof,dr02}/
 ```
 
-AMP 任务和机器人专用配置位于 `src/z_lab/tasks/amp/config/{g1,g1_23,dr02}`。生成的 AMP 参考动作 NPZ 保存在 `assets/motions/amp/<机器人>/npz/`，由 Git 忽略。Mimic 和 SuperMimic 的参考动作位于 `assets/motions/motion_tracking/<机器人>/`。AMP 任务默认使用 `newton_mjwarp`，训练时可通过 `physics=<预设名称>` 选择其他已注册物理后端。
+AMP 任务和机器人专用配置位于 `src/z_lab/tasks/amp/config/{g1,g1_23,dr02}`。生成的 AMP 参考动作 NPZ 保存在各机器人的配置目录下（`src/z_lab/tasks/amp/config/<机器人>/motion/`），由 Git 忽略。Mimic 优先读取本机的 `src/z_lab/tasks/mimic/config/<机器人>/motion/dance.npz`，该文件由 Git 忽略。未提供本机副本时，使用 `assets/motions/motion_tracking/<机器人>/dance.npz`。AMP 任务默认使用 `newton_mjwarp`，训练时可通过 `physics=<预设名称>` 选择其他已注册物理后端。
 
 新增机器人时，在 `src/z_lab/assets/robots` 增加对应的资产配置，并在 `src/z_lab/tasks/locomotion/config` 下增加独立的机器人配置包。机器人自己的关节名称、动作顺序和奖励权重应在该机器人的配置范围内设置；公共 locomotion 配置只保存通用环境逻辑。
 
