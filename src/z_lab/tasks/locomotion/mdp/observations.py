@@ -7,10 +7,39 @@ import torch
 
 from isaaclab.managers import ManagerTermBase, ObservationTermCfg, SceneEntityCfg
 from isaaclab.utils import index_fill_
-from isaaclab.utils.math import matrix_from_quat
+from isaaclab.utils.math import matrix_from_quat, quat_apply, quat_apply_inverse
 
 if TYPE_CHECKING:
     from isaaclab.envs import ManagerBasedRLEnv
+
+
+def imu_lin_vel_b(
+    env: ManagerBasedRLEnv,
+    asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
+    offset: tuple[float, float, float] = (0.0, 0.0, 0.0),
+) -> torch.Tensor:
+    """Root-link linear velocity at an IMU site offset, expressed in the root-link frame.
+
+    Mirrors a MuJoCo velocimeter mounted at a fixed site (e.g. ``imu_in_pelvis``):
+    ``v_site = v_link + omega x (R_link @ offset)``.
+    """
+    asset = env.scene[asset_cfg.name]
+    data = asset.data
+    quat_w = data.root_link_quat_w.torch
+    lin_vel_w = data.root_link_lin_vel_w.torch
+    ang_vel_w = data.root_link_ang_vel_w.torch
+    offset_b = torch.tensor(offset, dtype=lin_vel_w.dtype, device=lin_vel_w.device)
+    offset_w = quat_apply(quat_w, offset_b.expand_as(lin_vel_w))
+    site_lin_vel_w = lin_vel_w + torch.cross(ang_vel_w, offset_w, dim=-1)
+    return quat_apply_inverse(quat_w, site_lin_vel_w)
+
+
+def imu_ang_vel_b(
+    env: ManagerBasedRLEnv,
+    asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
+) -> torch.Tensor:
+    """Root-link angular velocity in the root-link frame, matching an IMU gyroscope."""
+    return env.scene[asset_cfg.name].data.root_link_ang_vel_b.torch
 
 
 def gait_phase(env: ManagerBasedRLEnv, period: float) -> torch.Tensor:

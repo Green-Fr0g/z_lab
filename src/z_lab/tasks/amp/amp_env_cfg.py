@@ -22,6 +22,7 @@ from isaaclab.utils.noise import UniformNoiseCfg as Unoise
 
 from z_lab.tasks.amp import mdp
 from z_lab.tasks.locomotion.mdp.physics import SimplePhysicsCfg
+from z_lab.tasks.locomotion.mdp.rewards import feet_slip, self_collision_cost
 
 
 @configclass
@@ -45,6 +46,7 @@ class AmpSceneCfg(InteractiveSceneCfg):
     contact_forces = ContactSensorCfg(
         prim_path="{ENV_REGEX_NS}/Robot/.*",
         history_length=4,
+        filter_prim_paths_expr=["{ENV_REGEX_NS}/Robot/.*"],
     )
     sky_light = AssetBaseCfg(
         prim_path="/World/skyLight",
@@ -95,8 +97,7 @@ class AmpObservationsCfg:
     @configclass
     class ActorCfg(ObsGroup):
         base_ang_vel = ObsTerm(
-            func=mdp.base_ang_vel,
-            scale=0.2,
+            func=mdp.imu_ang_vel_b,
             noise=Unoise(n_min=-0.2, n_max=0.2),
         )
         projected_gravity = ObsTerm(
@@ -115,8 +116,7 @@ class AmpObservationsCfg:
         joint_vel = ObsTerm(
             func=mdp.joint_vel_rel,
             params={"asset_cfg": SceneEntityCfg("robot", joint_names=".*", preserve_order=True)},
-            scale=0.05,
-            noise=Unoise(n_min=-1.5, n_max=1.5),
+            noise=Unoise(n_min=-0.5, n_max=0.5),
         )
         actions = ObsTerm(
             func=mdp.last_action,
@@ -130,10 +130,11 @@ class AmpObservationsCfg:
     @configclass
     class CriticCfg(ObsGroup):
         base_lin_vel = ObsTerm(
-            func=mdp.base_lin_vel,
+            func=mdp.imu_lin_vel_b,
+            params={"offset": (0.0, 0.0, 0.0)},
         )
         base_ang_vel = ObsTerm(
-            func=mdp.base_ang_vel,
+            func=mdp.imu_ang_vel_b,
         )
         projected_gravity = ObsTerm(
             func=mdp.projected_gravity,
@@ -175,33 +176,9 @@ class AmpObservationsCfg:
 
     @configclass
     class AmpCfg(ObsGroup):
-        body_pos_b = ObsTerm(
-            func=mdp.robot_body_pos_b,
-            params={
-                "anchor_cfg": SceneEntityCfg("robot", preserve_order=True),
-                "body_cfg": SceneEntityCfg("robot", preserve_order=True),
-            },
-        )
-        body_ori_b = ObsTerm(
-            func=mdp.robot_body_ori_b,
-            params={
-                "anchor_cfg": SceneEntityCfg("robot", preserve_order=True),
-                "body_cfg": SceneEntityCfg("robot", preserve_order=True),
-            },
-        )
-        body_lin_vel_b = ObsTerm(
-            func=mdp.robot_body_lin_vel_b,
-            params={
-                "anchor_cfg": SceneEntityCfg("robot", preserve_order=True),
-                "body_cfg": SceneEntityCfg("robot", preserve_order=True),
-            },
-        )
-        body_ang_vel_b = ObsTerm(
-            func=mdp.robot_body_ang_vel_b,
-            params={
-                "anchor_cfg": SceneEntityCfg("robot", preserve_order=True),
-                "body_cfg": SceneEntityCfg("robot", preserve_order=True),
-            },
+        amp_feature = ObsTerm(
+            func=mdp.amp_feature,
+            params={"asset_cfg": SceneEntityCfg("robot", preserve_order=True)},
         )
 
         def __post_init__(self):
@@ -219,8 +196,6 @@ class AmpEventsCfg:
         func=mdp.init_motion_loader,
         mode="startup",
         params={
-            "motion_dir": "",
-            "recovery_motion_names": (),
             "delay_reset_env_ratio": 0.4,
             "max_delay_steps": 250,
         },
@@ -258,6 +233,14 @@ class AmpEventsCfg:
             "num_buckets": 64,
         },
     )
+    base_com = EventTerm(
+        func=mdp.randomize_rigid_body_com,
+        mode="startup",
+        params={
+            "asset_cfg": SceneEntityCfg("robot", body_names=()),
+            "com_range": {"x": (-0.025, 0.025), "y": (-0.025, 0.025), "z": (-0.03, 0.03)},
+        },
+    )
     push_robot = EventTerm(
         func=mdp.push_by_setting_velocity,
         mode="interval",
@@ -291,7 +274,7 @@ class AmpCurriculumCfg:
 
 @configclass
 class AmpRewardsCfg:
-    """Shared reward terms; robot-specific configurations set their active weights."""
+    """Shared locomotion and recovery rewards."""
 
     is_terminated = RewTerm(
         func=mdp.is_terminated,
@@ -317,24 +300,23 @@ class AmpRewardsCfg:
             "mask_delay": True,
         },
     )
-    track_root_height = RewTerm(
-        func=mdp.track_root_height,
+    track_shoulder_height = RewTerm(
+        func=mdp.track_shoulder_height,
         weight=0.0,
         params={
-            "std": 0.3,
             "asset_cfg": SceneEntityCfg("robot", body_names=()),
+            "target_height": MISSING,
+            "std": 0.3,
             "mask_delay": True,
+            "delay_env_rew_ratio": 3.5,
         },
     )
-    track_body_upright = RewTerm(
-        func=mdp.track_body_upright,
+    root_xy_movement = RewTerm(
+        func=mdp.RootXYMovementBeforeStand,
         weight=0.0,
         params={
-            "height_std": 0.3,
-            "height_power": 2.0,
-            "body_cfg": SceneEntityCfg("robot", body_names=()),
-            "height_cfg": SceneEntityCfg("robot", body_names=()),
-            "mask_delay": True,
+            "asset_cfg": SceneEntityCfg("robot"),
+            "stand_threshold": 0.1,
         },
     )
     body_ang_vel_xy_l2 = RewTerm(
@@ -359,18 +341,20 @@ class AmpRewardsCfg:
         func=mdp.action_rate_l2,
         weight=0.0,
     )
-    feet_slide = RewTerm(
-        func=mdp.feet_slide,
+    foot_slip = RewTerm(
+        func=feet_slip,
         weight=0.0,
         params={
-            "sensor_cfg": SceneEntityCfg("contact_forces", body_names=()),
-            "asset_cfg": SceneEntityCfg("robot", body_names=()),
+            "sensor_cfg": SceneEntityCfg("contact_forces", preserve_order=True),
+            "asset_cfg": SceneEntityCfg("robot", preserve_order=True),
+            "offset": MISSING,
+            "command_threshold": 0.1,
         },
     )
-    undesired_contacts = RewTerm(
-        func=mdp.undesired_contacts,
+    self_collisions = RewTerm(
+        func=self_collision_cost,
         weight=0.0,
-        params={"sensor_cfg": SceneEntityCfg("contact_forces", body_names=".*"), "threshold": 10.0},
+        params={"force_threshold": 10.0},
     )
 
 
@@ -415,8 +399,10 @@ class AmpEnvCfg(ManagerBasedRLEnvCfg):
         self.scene.contact_forces.update_period = self.sim.dt
 
     def play_mode(self) -> None:
-        """Evaluate unassisted recovery and locomotion over the final command ranges."""
+        """Evaluate unassisted recovery in every environment over the final command ranges."""
         super().play_mode()
+
+        self.events.init_motion_loader.params["delay_reset_env_ratio"] = 1.0
 
         # Evaluate the policy without external pushes or recovery assistance.
         self.events.push_robot = None

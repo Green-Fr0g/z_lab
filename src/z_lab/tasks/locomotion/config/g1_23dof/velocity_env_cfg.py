@@ -4,6 +4,7 @@ from z_lab.assets.robots.g1_23 import (
     G1_23DOF_ANCHOR_LINK_NAME,
     G1_23DOF_CFG,
     G1_23DOF_DOF_ORDER,
+    G1_23DOF_IMU_OFFSET,
     G1_23DOF_ROOT_LINK_NAME,
 )
 from z_lab.tasks.locomotion.locomotion_env_cfg import LocomotionEnvCfg
@@ -54,6 +55,7 @@ class UnitreeG123VelocityEnvCfg(LocomotionEnvCfg):
         self.actions.joint_position.joint_names = self.joint_names
 
         # ------------------------------observations------------------------------
+        self.observations.critic.base_lin_vel.params["offset"] = G1_23DOF_IMU_OFFSET
         self.observations.policy.joint_pos_rel.params["asset_cfg"].joint_names = self.joint_names
         self.observations.policy.joint_vel_rel.params["asset_cfg"].joint_names = self.joint_names
         self.observations.critic.joint_pos_rel.params["asset_cfg"].joint_names = self.joint_names

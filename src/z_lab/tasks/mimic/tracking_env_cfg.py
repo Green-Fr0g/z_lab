@@ -131,9 +131,13 @@ class ObservationsCfg:
             func=mdp.motion_anchor_ori_b, params={"command_name": "motion"}, noise=Unoise(n_min=-0.05, n_max=0.05)
         )
 
-        base_lin_vel = ObsTerm(func=mdp.base_lin_vel, noise=Unoise(n_min=-0.5, n_max=0.5))
+        base_lin_vel = ObsTerm(
+            func=mdp.imu_lin_vel_b,
+            params={"offset": (0.0, 0.0, 0.0)},
+            noise=Unoise(n_min=-0.5, n_max=0.5),
+        )
 
-        base_ang_vel = ObsTerm(func=mdp.base_ang_vel, noise=Unoise(n_min=-0.2, n_max=0.2))
+        base_ang_vel = ObsTerm(func=mdp.imu_ang_vel_b, noise=Unoise(n_min=-0.2, n_max=0.2))
 
         joint_pos = ObsTerm(
             func=mdp.joint_pos_rel,
@@ -165,9 +169,9 @@ class ObservationsCfg:
 
         body_ori = ObsTerm(func=mdp.robot_body_ori_b, params={"command_name": "motion"})
 
-        base_lin_vel = ObsTerm(func=mdp.base_lin_vel)
+        base_lin_vel = ObsTerm(func=mdp.imu_lin_vel_b, params={"offset": (0.0, 0.0, 0.0)})
 
-        base_ang_vel = ObsTerm(func=mdp.base_ang_vel)
+        base_ang_vel = ObsTerm(func=mdp.imu_ang_vel_b)
 
         joint_pos = ObsTerm(
             func=mdp.joint_pos_rel,

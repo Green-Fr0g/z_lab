@@ -174,6 +174,7 @@ DR02_DOF_ORDER = [
 DR02_AMP_DOF_ORDER = DR02_DOF_ORDER
 
 DR02_ROOT_LINK_NAME = "base_link"
+DR02_IMU_OFFSET = (-0.0003333, 0.0014869, -0.0646)  # imu_base_link relative to base_link
 DR02_ANCHOR_LINK_NAME = "body"
 DR02_AMP_LINK_NAMES = [
     "base_link",

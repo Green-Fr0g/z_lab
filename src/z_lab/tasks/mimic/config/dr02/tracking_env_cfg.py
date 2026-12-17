@@ -8,6 +8,7 @@ from z_lab.assets.robots.dr02 import (
     DR02_ANCHOR_LINK_NAME,
     DR02_CFG,
     DR02_DOF_ORDER,
+    DR02_IMU_OFFSET,
     DR02_MIMIC_LINK_NAMES,
 )
 from z_lab.tasks.mimic.tracking_env_cfg import TrackingEnvCfg
@@ -42,6 +43,8 @@ class DR02MimicEnvCfg(TrackingEnvCfg):
         self.events.add_joint_default_pos.params["asset_cfg"].joint_names = self.joint_names
         self.rewards.joint_limit.params["asset_cfg"].joint_names = self.joint_names
 
+        self.observations.policy.base_lin_vel.params["offset"] = DR02_IMU_OFFSET
+        self.observations.critic.base_lin_vel.params["offset"] = DR02_IMU_OFFSET
         self.observations.policy.joint_pos.params["asset_cfg"].joint_names = self.joint_names
         self.observations.policy.joint_vel.params["asset_cfg"].joint_names = self.joint_names
         self.observations.critic.joint_pos.params["asset_cfg"].joint_names = self.joint_names

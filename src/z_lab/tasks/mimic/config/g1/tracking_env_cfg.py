@@ -6,6 +6,7 @@ from z_lab.assets import Z_LAB_ASSETS_DIR
 from z_lab.assets.robots.g1 import (
     G1_ANCHOR_LINK_NAME,
     G1_DOF_ORDER,
+    G1_IMU_OFFSET,
     G1_MIMIC_LINK_NAMES,
     MIMIC_G1_ACTION_SCALE,
     MIMIC_G1_CFG,
@@ -42,6 +43,8 @@ class G1MimicEnvCfg(TrackingEnvCfg):
         self.events.add_joint_default_pos.params["asset_cfg"].joint_names = self.joint_names
         self.rewards.joint_limit.params["asset_cfg"].joint_names = self.joint_names
 
+        self.observations.policy.base_lin_vel.params["offset"] = G1_IMU_OFFSET
+        self.observations.critic.base_lin_vel.params["offset"] = G1_IMU_OFFSET
         self.observations.policy.joint_pos.params["asset_cfg"].joint_names = self.joint_names
         self.observations.policy.joint_vel.params["asset_cfg"].joint_names = self.joint_names
         self.observations.critic.joint_pos.params["asset_cfg"].joint_names = self.joint_names

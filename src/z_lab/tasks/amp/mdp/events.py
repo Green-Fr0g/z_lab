@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -17,63 +18,32 @@ if TYPE_CHECKING:
 
 
 class MotionResetManager:
-    """Load G1_23 expert clips once and reset from name-aligned recorded frames."""
-
-    _clips: dict[str, list[dict[str, torch.Tensor | tuple[str, ...]]]] = {}
-    _recovery_clips: dict[str, list[dict[str, torch.Tensor | tuple[str, ...]]]] = {}
+    """Cache name-aligned motion frames and apply batched environment resets."""
 
     @classmethod
     def init(
         cls,
+        env: ManagerBasedRLEnv,
         motion_dir: str,
-        device: str,
+        root_name: str,
+        asset_cfg: SceneEntityCfg,
         recovery_motion_names: tuple[str, ...] = (),
-    ):
-        key = str(Path(motion_dir).resolve())
-        if key in cls._clips:
-            return key
-        paths = sorted(Path(key).rglob("*.npz"))
-        if not paths:
-            raise FileNotFoundError(f"No AMP NPZ files found under {key}")
-        clips = []
-        recovery_clips = []
-        required = (
-            "body_names",
-            "dof_names",
-            "body_positions",
-            "body_rotations",
-            "body_linear_velocities",
-            "body_angular_velocities",
-            "dof_positions",
-            "dof_velocities",
+    ) -> tuple[torch.Tensor, int]:
+        """Load or reuse frames aligned to the asset and recovery clips."""
+        asset: Articulation = env.scene[asset_cfg.name]
+        joint_ids = asset_cfg.joint_ids
+        joint_names = (
+            tuple(asset.joint_names[joint_ids])
+            if isinstance(joint_ids, slice)
+            else tuple(asset.joint_names[joint_id] for joint_id in joint_ids)
         )
-        for path in paths:
-            with np.load(path, allow_pickle=False) as data:
-                missing = [name for name in required if name not in data]
-                if missing:
-                    raise KeyError(f"{path} is missing AMP fields: {missing}")
-                recorded_bodies = tuple(str(name) for name in data["body_names"].tolist())
-                clip = {
-                    "path": str(path),
-                    "body_names": recorded_bodies,
-                    "dof_names": tuple(str(name) for name in data["dof_names"].tolist()),
-                    "body_positions": torch.as_tensor(data["body_positions"], dtype=torch.float32, device=device),
-                    "body_rotations": torch.as_tensor(data["body_rotations"], dtype=torch.float32, device=device),
-                    "body_linear_velocities": torch.as_tensor(
-                        data["body_linear_velocities"], dtype=torch.float32, device=device
-                    ),
-                    "body_angular_velocities": torch.as_tensor(
-                        data["body_angular_velocities"], dtype=torch.float32, device=device
-                    ),
-                    "dof_positions": torch.as_tensor(data["dof_positions"], dtype=torch.float32, device=device),
-                    "dof_velocities": torch.as_tensor(data["dof_velocities"], dtype=torch.float32, device=device),
-                }
-                (recovery_clips if path.stem in recovery_motion_names else clips).append(clip)
-        if not clips:
-            raise ValueError(f"No normal AMP motion files found under {key}")
-        cls._clips[key] = clips
-        cls._recovery_clips[key] = recovery_clips
-        return key
+        return cls._load_frames(
+            Path(motion_dir).resolve(),
+            torch.device(env.device),
+            frozenset(recovery_motion_names),
+            root_name,
+            joint_names,
+        )
 
     @classmethod
     def reset(
@@ -85,9 +55,7 @@ class MotionResetManager:
         asset_cfg: SceneEntityCfg,
         recovery_motion_names: tuple[str, ...] = (),
     ) -> None:
-        key = str(Path(motion_dir).resolve())
-        if key not in cls._clips:
-            cls.init(motion_dir, str(env.device), recovery_motion_names)
+        """Sample uniformly over frames in each reset pool and write the selected states."""
         if env_ids is None or isinstance(env_ids, slice):
             env_ids = torch.arange(env.num_envs, device=env.device)[slice(None) if env_ids is None else env_ids]
         else:
@@ -95,82 +63,91 @@ class MotionResetManager:
         if env_ids.numel() == 0:
             return
 
-        asset: Articulation = env.scene[asset_cfg.name]
-        joint_names = tuple(asset.joint_names)
-        joint_pos = torch.empty((len(env_ids), len(joint_names)), device=env.device)
-        joint_vel = torch.empty_like(joint_pos)
-        root_pos = torch.empty((len(env_ids), 3), device=env.device)
-        root_quat = torch.empty((len(env_ids), 4), device=env.device)
-        root_lin_vel = torch.empty_like(root_pos)
-        root_ang_vel = torch.empty_like(root_pos)
+        frames, normal_count = cls.init(env, motion_dir, root_name, asset_cfg, recovery_motion_names)
         delay_mask = getattr(env.termination_manager, "_delay_env_mask", None)
-        is_delay = delay_mask[env_ids] if delay_mask is not None else torch.zeros_like(env_ids, dtype=torch.bool)
+        is_recovery = torch.zeros_like(env_ids, dtype=torch.bool)
+        indices = torch.randint(normal_count, env_ids.shape, device=env.device)
+        if delay_mask is not None and normal_count < len(frames):
+            is_recovery = delay_mask[env_ids]
+            recovery_indices = torch.randint(normal_count, len(frames), env_ids.shape, device=env.device)
+            indices = torch.where(is_recovery, recovery_indices, indices)
+
         if not hasattr(env, "amp_recovery_env_mask"):
             env.amp_recovery_env_mask = torch.zeros(env.num_envs, dtype=torch.bool, device=env.device)
-        # A delayed-termination environment may fall back to a normal clip if recovery data is absent.
-        env.amp_recovery_env_mask[env_ids] = is_delay & bool(cls._recovery_clips[key])
-        for select, clips in ((~is_delay, cls._clips[key]), (is_delay, cls._recovery_clips[key])):
-            selected_ids = env_ids[select]
-            if selected_ids.numel() == 0:
-                continue
-            if not clips:
-                clips = cls._clips[key]
-            clip_lengths = torch.tensor(
-                [clip["dof_positions"].shape[0] for clip in clips], device=env.device, dtype=torch.float
-            )
-            clip_ids = torch.multinomial(clip_lengths / clip_lengths.sum(), len(selected_ids), replacement=True)
-            frame_ids = torch.empty_like(clip_ids)
-            for clip_id in clip_ids.unique().tolist():
-                mask = clip_ids == clip_id
-                frame_ids[mask] = torch.randint(
-                    clips[clip_id]["dof_positions"].shape[0], (int(mask.sum()),), device=env.device
-                )
-            for clip_id in clip_ids.unique().tolist():
-                mask = clip_ids == clip_id
-                clip = clips[clip_id]
-                frames = frame_ids[mask]
-                body_idx = clip["body_names"].index(root_name)
-                clip_joint_indexes = [clip["dof_names"].index(name) for name in joint_names]
-                target_rows = torch.nonzero(select, as_tuple=False).squeeze(-1)[mask]
-                root_pos[target_rows] = clip["body_positions"][frames, body_idx]
-                root_quat[target_rows] = clip["body_rotations"][frames, body_idx]
-                root_lin_vel[target_rows] = clip["body_linear_velocities"][frames, body_idx]
-                root_ang_vel[target_rows] = clip["body_angular_velocities"][frames, body_idx]
-                joint_pos[target_rows] = clip["dof_positions"][frames][:, clip_joint_indexes]
-                joint_vel[target_rows] = clip["dof_velocities"][frames][:, clip_joint_indexes]
+        env.amp_recovery_env_mask[env_ids] = is_recovery
 
-        root_pos += env.scene.env_origins[env_ids]
-        joint_pos = joint_pos[:, asset_cfg.joint_ids]
-        joint_vel = joint_vel[:, asset_cfg.joint_ids]
+        cls._write_reset_state(env, env_ids, asset_cfg, frames[indices])
+
+    @staticmethod
+    def _write_reset_state(
+        env: ManagerBasedRLEnv, env_ids: torch.Tensor, asset_cfg: SceneEntityCfg, state: torch.Tensor
+    ) -> None:
+        """Apply sampled root and joint states within the asset's limits."""
+        root_pose = state[:, :7].clone()
+        root_pose[:, :3] = env.scene.env_origins[env_ids]
+        root_pose[:, 2] += state[:, 2]
+        joint_pos, joint_vel = state[:, 13:].chunk(2, dim=1)
+        asset: Articulation = env.scene[asset_cfg.name]
         limits = asset.data.soft_joint_pos_limits.torch[env_ids][:, asset_cfg.joint_ids]
-        joint_pos = torch.maximum(torch.minimum(joint_pos, limits[..., 1]), limits[..., 0])
-        asset.write_root_link_pose_to_sim_index(root_pose=torch.cat((root_pos, root_quat), dim=-1), env_ids=env_ids)
-        asset.write_root_link_velocity_to_sim_index(
-            root_velocity=torch.cat((root_lin_vel, root_ang_vel), dim=-1), env_ids=env_ids
+        joint_pos = joint_pos.clamp(limits[..., 0], limits[..., 1])
+        asset.write_root_link_pose_to_sim_index(root_pose=root_pose, env_ids=env_ids)
+        asset.write_root_link_velocity_to_sim_index(root_velocity=state[:, 7:13], env_ids=env_ids)
+        asset.write_joint_state_to_sim_index(
+            position=joint_pos, velocity=joint_vel, joint_ids=asset_cfg.joint_ids, env_ids=env_ids
         )
-        asset.write_joint_state_to_sim(joint_pos, joint_vel, joint_ids=asset_cfg.joint_ids, env_ids=env_ids)
+
+    @staticmethod
+    @cache
+    def _load_frames(
+        motion_dir: Path,
+        device: torch.device,
+        recovery_motion_names: frozenset[str],
+        root_name: str,
+        joint_names: tuple[str, ...],
+    ) -> tuple[torch.Tensor, int]:
+        """Pack root state and selected joints once, with ordinary frames before recovery frames."""
+        paths = sorted(motion_dir.rglob("*.npz"))
+        if not paths:
+            raise FileNotFoundError(f"No AMP NPZ files found under {motion_dir}")
+
+        normal, recovery = [], []
+        for path in paths:
+            with np.load(path, allow_pickle=False) as data:
+                try:
+                    root_id = data["body_names"].tolist().index(root_name)
+                    motion_joint_names = data["dof_names"].tolist()
+                    joint_ids = [motion_joint_names.index(name) for name in joint_names]
+                    frames = np.concatenate(
+                        (
+                            data["body_positions"][:, root_id],
+                            data["body_rotations"][:, root_id],
+                            data["body_linear_velocities"][:, root_id],
+                            data["body_angular_velocities"][:, root_id],
+                            data["dof_positions"][:, joint_ids],
+                            data["dof_velocities"][:, joint_ids],
+                        ),
+                        axis=1,
+                    )
+                except (KeyError, ValueError) as exc:
+                    raise ValueError(f"Invalid AMP reset data in {path}: {exc}") from exc
+                if len(frames):
+                    (recovery if path.stem in recovery_motion_names else normal).append(frames)
+
+        normal_count = sum(len(clip) for clip in normal)
+        if not normal_count:
+            raise ValueError(f"No normal AMP motion frames found under {motion_dir}")
+        return torch.as_tensor(np.concatenate(normal + recovery), dtype=torch.float32, device=device), normal_count
 
 
 def init_motion_loader(
     env: ManagerBasedRLEnv,
-    env_ids,
-    motion_dir: str,
-    recovery_motion_names: tuple[str, ...] = (),
+    env_ids: torch.Tensor | None,
     delay_reset_env_ratio: float = 0.0,
     max_delay_steps: int = 0,
-):
-    """Load motion clips and configure optional recovery resets.
-
-    Args:
-        env: Environment that will use the motion clips.
-        env_ids: Unused for this startup event.
-        motion_dir: Directory containing the motion NPZ files.
-        recovery_motion_names: Clip names reserved for recovery resets.
-        delay_reset_env_ratio: Fraction of environments with delayed failure termination.
-        max_delay_steps: Maximum delay before terminating those environments.
-    """
+) -> None:
+    """Load the reset event's clips and select environments with delayed failure termination."""
     del env_ids
-    MotionResetManager.init(motion_dir, str(env.device), recovery_motion_names)
+    MotionResetManager.init(env, **env.event_manager.get_term_cfg("reset_from_motion").params)
     num_delay = int(env.num_envs * delay_reset_env_ratio)
     if num_delay and max_delay_steps > 0:
         delay_mask = torch.zeros(env.num_envs, dtype=torch.bool, device=env.device)
@@ -180,13 +157,13 @@ def init_motion_loader(
 
 def reset_from_motion_data(
     env: ManagerBasedRLEnv,
-    env_ids: torch.Tensor | None,
+    env_ids: torch.Tensor | slice | None,
     motion_dir: str,
     root_name: str,
     asset_cfg: SceneEntityCfg,
     recovery_motion_names: tuple[str, ...] = (),
-):
-    """Reset from cached motion data, loading the clips first if needed."""
+) -> None:
+    """Sample uniformly over frames in each reset pool and write the selected states."""
     MotionResetManager.reset(env, env_ids, motion_dir, root_name, asset_cfg, recovery_motion_names)
 
 

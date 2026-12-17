@@ -8,6 +8,20 @@ from isaaclab_rl.rsl_rl import RslRlPpoAlgorithmCfg
 
 
 @configclass
+class RslRlAMPFeatureCfg:
+    """Select joints and links used when converting raw robot data to AMP features."""
+
+    joints_names: list[str] | None = None
+    """Ordered joint names to include as joint position/velocity features; None omits joints."""
+
+    anchor_name: str | None = None
+    """Body defining the anchor frame for body features."""
+
+    body_names: list[str] | None = None
+    """Ordered body names to include as body features; None omits bodies."""
+
+
+@configclass
 class RslRlAMPPpoAlgorithmCfg(RslRlPpoAlgorithmCfg):
     """Describe the AMP-PPO constructor arguments consumed by the RSL-RL runner."""
 
@@ -35,11 +49,23 @@ class RslRlAMPPpoAlgorithmCfg(RslRlPpoAlgorithmCfg):
     amp_replay_buffer_size: int = 100_000
     """Maximum number of motion transitions stored in the replay buffer."""
 
+    amp_num_frames: int = 2
+    """Number of frames in each strided AMP window."""
+
+    amp_frame_stride: int = 1
+    """Control-step stride between consecutive frames in an AMP window."""
+
     amp_discr_hidden_dims: list[int] = [1024, 512, 256]
     """Hidden layer sizes of the motion discriminator."""
+
+    amp_trunk_weight_decay: float = 1.0e-3
+    """Weight decay applied to the discriminator's trunk (body) layers."""
 
     amp_head_weight_decay: float = 0.1
     """Weight decay applied to the discriminator's output layer."""
 
     amp_min_std: float = 0.05
     """Lower bound of the actor's action standard deviation."""
+
+    feature: RslRlAMPFeatureCfg = RslRlAMPFeatureCfg()
+    """Configuration of the AMP raw-data-to-feature conversion."""

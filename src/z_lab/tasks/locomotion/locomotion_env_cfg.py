@@ -107,7 +107,7 @@ class ObservationsCfg:
     @configclass
     class PolicyCfg(ObsGroup):
         base_ang_vel = ObsTerm(
-            func=mdp.base_ang_vel,
+            func=mdp.imu_ang_vel_b,
             scale=0.2,
             noise=Unoise(n_min=-0.2, n_max=0.2),
         )
@@ -145,10 +145,11 @@ class ObservationsCfg:
     @configclass
     class CriticCfg(ObsGroup):
         base_lin_vel = ObsTerm(
-            func=mdp.base_lin_vel,
+            func=mdp.imu_lin_vel_b,
+            params={"offset": (0.0, 0.0, 0.0)},
         )
         base_ang_vel = ObsTerm(
-            func=mdp.base_ang_vel,
+            func=mdp.imu_ang_vel_b,
             scale=0.2,
         )
         projected_gravity = ObsTerm(
