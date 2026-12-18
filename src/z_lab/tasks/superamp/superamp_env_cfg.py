@@ -136,12 +136,27 @@ class MaxCoordStateCfg(ObsGroup):
 
 
 @configclass
+class AmpCfg(ObsGroup):
+    """Complete raw robot data for AMP feature conversion, matching the AMP task."""
+
+    amp_feature = ObsTerm(
+        func=mdp.amp_feature,
+        params={"asset_cfg": SceneEntityCfg("robot", preserve_order=True)},
+    )
+
+    def __post_init__(self) -> None:
+        self.enable_corruption = False
+        self.concatenate_terms = True
+
+
+@configclass
 class ObservationsCfg:
-    """Proprioception, world-model state, and velocity goal."""
+    """Proprioception, world-model state, velocity goal, and raw AMP observation."""
 
     actor: ActorCfg = ActorCfg()
     full_state: GenCoordStateCfg | MaxCoordStateCfg = GenCoordStateCfg()
     goal: GoalCfg = GoalCfg()
+    amp: AmpCfg = AmpCfg()
 
 
 @configclass

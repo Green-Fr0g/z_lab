@@ -14,7 +14,7 @@ from superamp.storage import ReplayBuffer
 from superamp.utils.math import small_matmul
 
 if TYPE_CHECKING:
-    from superamp.amp import AMPFeatures
+    from superamp.amp import AMPFeatures, AMPStateEncoder
     from superamp.learners.discriminator_learner import DiscriminatorLearner
 
 
@@ -63,6 +63,7 @@ class WorldModelEnv(WorldModelRollout):
         representation: StateRepresentation,
         replay_buffer: ReplayBuffer,
         amp_features: AMPFeatures,
+        raw_encoder: AMPStateEncoder,
         discriminator: DiscriminatorLearner,
         batch_size: int,
         horizon: int,
@@ -84,6 +85,7 @@ class WorldModelEnv(WorldModelRollout):
         super().__init__(dynamics, representation)
         self.replay_buffer = replay_buffer
         self.amp_features = amp_features
+        self.raw_encoder = raw_encoder
         self.discriminator = discriminator
         self.batch_size = batch_size
         self.horizon = horizon
@@ -229,8 +231,9 @@ class WorldModelEnv(WorldModelRollout):
         return torch.cat((self._past_sensors, latest), dim=1)
 
     def _critic_obs(self) -> torch.Tensor:
+        amp_features = self.amp_features(self.amp_history)
         return torch.cat(
-            (self.rep_state, self._goal_obs, self.sim_ctx, self.last_action, self.amp_history.flatten(1)), dim=-1
+            (self.rep_state, self._goal_obs, self.sim_ctx, self.last_action, amp_features.flatten(1)), dim=-1
         )
 
     def _failure_prob(self, aux_state: torch.Tensor) -> torch.Tensor:
@@ -266,9 +269,9 @@ class WorldModelEnv(WorldModelRollout):
         next_joint_state = self.representation.joint_state(next_rep)
         bodies = self.representation.world_frame_bodies(next_aux, next_rep)
         task_reward = self._task_reward(next_aux, next_joint_state, bodies, self._goal_obs, action)
-        next_amp = self.amp_features.from_bodies(*bodies, joint_state=next_joint_state)
-        amp_window = torch.cat((self.amp_history, next_amp.unsqueeze(1)), dim=1)
-        amp_reward = self.discriminator.reward(amp_window[:, :: self.discriminator.cfg.frame_stride])
+        next_raw = self.raw_encoder.from_bodies(next_aux, next_joint_state, bodies)
+        amp_window = torch.cat((self.amp_history, next_raw.unsqueeze(1)), dim=1)
+        amp_reward = self.discriminator.reward(self.amp_features(amp_window[:, :: self.discriminator.cfg.frame_stride]))
         reward = self.task_coef * task_reward + (1.0 - self.task_coef) * amp_reward
         termination = self._compute_term_prob(next_aux)
         self.last_amp_window = amp_window
@@ -283,7 +286,8 @@ class WorldModelEnv(WorldModelRollout):
         self.goal_window = batch["goal_window"]
         self.goal_step = 0
         self._update_goal()
-        self.amp_history = self.amp_features.from_full_state(batch["state_window"][:, -self.amp_history_length :])
+        state_history = batch["state_window"][:, -self.amp_history_length :]
+        self.amp_history = self.raw_encoder.from_full_state(state_history)
         if self.history_length > 1:
             self._past_sensors = self._warmstart_past_sensors(
                 batch["sensor_window"][:, -self.history_length :], batch["pad_mask"][:, -self.history_length :]

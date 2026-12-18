@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from superamp.amp import AMPFeatures
+from superamp.amp import AMPFeatures, AMPStateEncoder
 from superamp.kinematics import AnalyticIK, ForwardKinematics
 from superamp.models import Dynamics
 from superamp.representations import GenCoordRepresentation, MaxCoordRepresentation, StateRepresentation
@@ -24,6 +24,7 @@ class WorldModel:
     proprio_dim: int
     sim_context_dim: int
     amp_features: AMPFeatures
+    raw_encoder: AMPStateEncoder
 
 
 def build_world_model_from_state(
@@ -62,12 +63,29 @@ def build_world_model_from_state(
     dynamics = Dynamics(representation, num_joints, sim_context_dim, action_scale, action_offset, hidden_dims).to(
         adapter.device
     )
-    amp_features = AMPFeatures(
+    raw_joint_names = adapter.raw_joint_names()
+    raw_body_names = adapter.raw_body_names()
+    amp_features = AMPFeatures(feature, raw_joint_names, raw_body_names)
+    if observations["amp"].shape[-1] != amp_features.raw_dim:
+        raise ValueError("Task AMP observation width does not match the complete raw AMP layout")
+    full_robot_model = adapter.load_full_robot_model()
+    full_fk = ForwardKinematics(full_robot_model, dtype=default_joint_pos.dtype, device=adapter.device)
+    raw_encoder = AMPStateEncoder(
         representation,
-        feature,
-        list(adapter.action_term._joint_names),
-        list(robot_model.body_names),
+        full_fk,
+        raw_joint_names,
+        raw_body_names,
+        full_robot_model.joint_names,
+        full_robot_model.body_names,
     )
+    if raw_encoder.raw_dim != amp_features.raw_dim:
+        raise ValueError("Raw AMP state encoder width does not match the feature raw layout")
     return WorldModel(
-        representation, dynamics, observations["goal"].shape[-1], proprio_dim, sim_context_dim, amp_features
+        representation,
+        dynamics,
+        observations["goal"].shape[-1],
+        proprio_dim,
+        sim_context_dim,
+        amp_features,
+        raw_encoder,
     )

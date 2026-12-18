@@ -16,6 +16,7 @@ from .cuda_graph import CapturedUpdate, graph_state
 from .optimizer import optimize_step
 
 if TYPE_CHECKING:
+    from ..amp import AMPFeatures
     from ..storage import AMPReplayBuffer, ExpertTransitions
 
 
@@ -41,8 +42,16 @@ class DiscriminatorLearnerCfg:
 class DiscriminatorLearner:
     """Fit an AMP discriminator on expert and simulator observation windows."""
 
-    def __init__(self, observation_dim: int, cfg: DiscriminatorLearnerCfg, device: str | torch.device = "cpu") -> None:
-        if min(observation_dim, cfg.num_steps_per_env, cfg.num_learning_epochs, cfg.num_mini_batches) <= 0:
+    def __init__(
+        self, amp_features: AMPFeatures, cfg: DiscriminatorLearnerCfg, device: str | torch.device = "cpu"
+    ) -> None:
+        observation_dim = amp_features.observation_dim
+        self.amp_features = amp_features
+        self.raw_dim = amp_features.raw_dim
+        if (
+            min(observation_dim, self.raw_dim, cfg.num_steps_per_env, cfg.num_learning_epochs, cfg.num_mini_batches)
+            <= 0
+        ):
             raise ValueError("Observation width, batch size, and batch count must be positive")
         if not 0.0 <= cfg.task_coef <= 1.0:
             raise ValueError("task_coef must be in [0, 1]")
@@ -85,8 +94,10 @@ class DiscriminatorLearner:
     ) -> dict[str, torch.Tensor]:
         """Update the discriminator and input statistics from expert and simulator batches."""
         width = self.discriminator.observation_dim
-        if expert.observation_dim != width or policy.observation_dim != width:
-            raise ValueError(f"Expert and simulator AMP features must both have width {width}")
+        if expert.raw_dim != self.raw_dim or policy.raw_dim != self.raw_dim:
+            raise ValueError(f"Expert and simulator raw AMP observations must both have width {self.raw_dim}")
+        if expert.observation_dim != width:
+            raise ValueError(f"Expert AMP features must have width {width}")
         window = (self.discriminator.num_frames, self.cfg.frame_stride)
         if (expert.num_frames, expert.frame_stride) != window or (policy.num_frames, policy.frame_stride) != window:
             raise ValueError(f"Expert and simulator AMP windows must both use (num_frames, frame_stride)={window}")
@@ -101,9 +112,11 @@ class DiscriminatorLearner:
         policy_batches: list[torch.Tensor] = []
         for _ in range(num_batches):
             with torch.no_grad():
-                expert_windows = expert.sample(batch_size).to(self.device)
-                policy_windows = policy.sample(batch_size).to(self.device)
-                self.normalizer.update(torch.cat((expert_windows.flatten(0, 1), policy_windows.flatten(0, 1))))
+                expert_raw = expert.sample(batch_size).to(self.device)
+                policy_raw = policy.sample(batch_size).to(self.device)
+                expert_windows = self.amp_features(expert_raw)
+                policy_windows = self.amp_features(policy_raw)
+                self.normalizer.update(torch.cat((policy_windows.flatten(0, 1), expert_windows.flatten(0, 1)), dim=0))
                 expert_batches.append(self.normalizer(expert_windows))
                 policy_batches.append(self.normalizer(policy_windows))
         batches = TensorDict(

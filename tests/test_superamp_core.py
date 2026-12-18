@@ -12,15 +12,13 @@ from superamp.learners import DiscriminatorLearner, DiscriminatorLearnerCfg
 from superamp.representations import GenCoordRepresentation
 from superamp.storage import ExpertTransitions
 
-from isaaclab.utils.math import matrix_from_quat
-
 from z_lab.tasks.amp.config.g1_23.amp_env_cfg import RECOVERY_CLIP_NAME
 from z_lab.tasks.superamp.config.g1_23.agents.superamp_cfg import G1_23DOFSuperAmpGenCoordRunnerCfg
 from z_lab.tasks.superamp.config.g1_23.superamp_env_cfg import G1_23DOFSuperAmpGenCoordEnvCfg
 from z_lab.tasks.superamp.mdp.rewards import ControlStepJointAccL2
 
 
-def _feature_reference(T=3, N=5, J=2):
+def _raw_reference(T=3, N=5, J=2):
     torch.manual_seed(0)
     positions = torch.randn(T, N, 3)
     quaternions = torch.nn.functional.normalize(torch.randn(T, N, 4), dim=-1)
@@ -41,39 +39,11 @@ def _feature_reference(T=3, N=5, J=2):
         ),
         dim=-1,
     )
-
-    class DummyRepresentation:
-        num_joints = J
-        default_joint_pos = torch.zeros(J)
-
-        def extract_aux_state(self, state):
-            return state
-
-        def represent(self, state):
-            return state
-
-        def joint_state(self, rep):
-            return torch.cat((dof_pos, dof_vel), dim=-1)
-
-        def world_frame_bodies(self, aux, rep):
-            return positions, matrix_from_quat(quaternions), linear, angular
-
-    return (
-        raw,
-        DummyRepresentation(),
-        joint_names,
-        body_names,
-        dof_pos,
-        dof_vel,
-        positions,
-        quaternions,
-        linear,
-        angular,
-    )
+    return raw, joint_names, body_names
 
 
 def test_configurable_features_match_local_amp_feature():
-    raw, rep, joint_names, body_names, *_ = _feature_reference()
+    raw, joint_names, body_names = _raw_reference()
     configs = (
         AMPFeatureCfg(
             joints_names=[joint_names[1], joint_names[0]],
@@ -85,14 +55,93 @@ def test_configurable_features_match_local_amp_feature():
     )
     for feature in configs:
         expected = AMPFeature(feature, joint_names, body_names)(raw)
-        actual = AMPFeatures(rep, feature, joint_names, body_names).from_full_state(torch.zeros(raw.shape[0], 1))
+        actual = AMPFeatures(feature, joint_names, body_names)(raw)
         torch.testing.assert_close(actual, expected, atol=1e-5, rtol=1e-5)
+
+    # Leading window/history dimensions are preserved by the raw converter.
+    window_raw = raw.reshape(3, 1, raw.shape[-1]).repeat(1, 2, 1)
+    expected_window = AMPFeature(configs[0], joint_names, body_names)(window_raw)
+    actual_window = AMPFeatures(configs[0], joint_names, body_names)(window_raw)
+    assert actual_window.shape == expected_window.shape == (3, 2, 34)
+    torch.testing.assert_close(actual_window, expected_window, atol=1e-5, rtol=1e-5)
+
+
+def test_amp_state_encoder_builds_raw_layout_in_configured_order():
+    from superamp.amp import AMPStateEncoder
+    from superamp.kinematics import ForwardKinematics
+    from superamp.kinematics.robot_model import Hinge, Link, RobotModel
+
+    zero = torch.zeros(3, dtype=torch.float64)
+    identity = torch.tensor([0.0, 0.0, 0.0, 1.0], dtype=torch.float64)
+    model = RobotModel(
+        root="root",
+        links={
+            "b1": Link(
+                parent="root",
+                position=zero,
+                orientation=identity,
+                hinge=Hinge("j1", torch.tensor([0.0, 0.0, 1.0], dtype=torch.float64), zero, (-10.0, 10.0)),
+            ),
+            "b0": Link(
+                parent="root",
+                position=zero,
+                orientation=identity,
+                hinge=Hinge("j0", torch.tensor([0.0, 1.0, 0.0], dtype=torch.float64), zero, (-10.0, 10.0)),
+            ),
+        },
+        joint_names=("j1", "j0"),
+        body_names=("root", "b1", "b0"),
+    )
+    representation = SimpleNamespace(
+        num_joints=2,
+        default_joint_pos=torch.zeros(2),
+    )
+    encoder = AMPStateEncoder(
+        representation,
+        ForwardKinematics(model),
+        joint_names=("j0", "j1"),
+        body_names=("root", "b0", "b1"),
+        model_joint_names=("j1", "j0"),
+        model_body_names=("root", "b1", "b0"),
+    )
+    batch, length = 2, 3
+    aux = torch.zeros(batch, length, 7)
+    aux[..., 3:7] = torch.tensor([0.0, 0.0, 0.0, 1.0])
+    joint_state = torch.zeros(batch, length, 4)
+    joint_state[..., 0] = 0.1  # j1
+    joint_state[..., 1] = 0.2  # j0
+    joint_state[..., 2] = 0.3
+    joint_state[..., 3] = 0.4
+    bodies = (
+        torch.zeros(batch, length, 1, 3),
+        torch.eye(3).expand(batch, length, 1, 3, 3),
+        torch.zeros(batch, length, 1, 3),
+        torch.zeros(batch, length, 1, 3),
+    )
+    raw = encoder.from_bodies(aux, joint_state, bodies)
+    assert raw.shape == (batch, length, encoder.raw_dim)
+    assert encoder.raw_dim == 2 * 2 + 13 * 3
+    # Raw joint order is j0, j1 even though the model/action joint order is j1, j0.
+    torch.testing.assert_close(raw[..., 0], torch.full((batch, length), 0.2))
+    torch.testing.assert_close(raw[..., 1], torch.full((batch, length), 0.1))
+    torch.testing.assert_close(raw[..., 2], torch.full((batch, length), 0.4))
+    torch.testing.assert_close(raw[..., 3], torch.full((batch, length), 0.3))
+    # The raw layout converts through the same feature projection as AMP.
+    feature = AMPFeatureCfg(joints_names=["j0"], anchor_name="root", body_names=["root", "b1"])
+    torch.testing.assert_close(
+        AMPFeatures(feature, ("j0", "j1"), ("root", "b0", "b1"))(raw),
+        AMPFeature(feature, ("j0", "j1"), ("root", "b0", "b1"))(raw),
+        atol=1e-5,
+        rtol=1e-5,
+    )
 
 
 def test_expert_transitions_include_recovery_clip_and_feature_selection(tmp_path):
     frames = 4
     num_bodies = 3
     num_joints = 2
+    joint_names = ["left", "right"]
+    body_names = ["root", "torso", "foot"]
     for name in ("walk", RECOVERY_CLIP_NAME):
         body_positions = np.zeros((frames, num_bodies, 3), dtype=np.float32)
         body_positions[:, :, 2] = 1.0
@@ -103,8 +152,8 @@ def test_expert_transitions_include_recovery_clip_and_feature_selection(tmp_path
         np.savez(
             tmp_path / f"{name}.npz",
             fps=50.0,
-            dof_names=["left", "right"],
-            body_names=["root", "torso", "foot"],
+            dof_names=joint_names,
+            body_names=body_names,
             body_positions=body_positions,
             body_rotations=body_rotations,
             body_linear_velocities=np.zeros((frames, num_bodies, 3), dtype=np.float32),
@@ -114,16 +163,28 @@ def test_expert_transitions_include_recovery_clip_and_feature_selection(tmp_path
         )
 
     feature = AMPFeatureCfg(joints_names=["right"], anchor_name="torso", body_names=["foot"])
-    expert = ExpertTransitions(tmp_path, feature, control_dt=0.02, num_frames=2, frame_stride=1)
+    expert = ExpertTransitions(
+        tmp_path, feature, joint_names, body_names, control_dt=0.02, num_frames=2, frame_stride=1
+    )
     assert set(expert.motion_names) == {"walk", RECOVERY_CLIP_NAME}
+    assert expert.raw_dim == 2 * num_joints + 13 * num_bodies
     assert expert.observation_dim == 2 + 15
     windows = expert.sample(8)
-    assert windows.shape == (8, 2, 17)
+    assert windows.shape == (8, 2, expert.raw_dim)
+    feature_windows = expert.feature(windows)
+    assert feature_windows.shape == (8, 2, 17)
+    torch.testing.assert_close(
+        feature_windows,
+        AMPFeature(feature, joint_names, body_names)(windows),
+        atol=1e-5,
+        rtol=1e-5,
+    )
     assert torch.isfinite(windows).all()
 
 
 def test_superamp_g1_config_includes_amp_computable_recovery_terms():
     cfg = G1_23DOFSuperAmpGenCoordEnvCfg()
+    assert cfg.observations.amp.amp_feature.func.__name__ == "amp_feature"
     amp = {
         "is_terminated": -200.0,
         "track_lin_vel_xy": 1.0,
@@ -198,6 +259,7 @@ def _make_world_model_env(B=4, N=4, J=2, dt=0.02):
         representation,
         SimpleNamespace(buffer_size=10),
         SimpleNamespace(observation_dim=5),
+        None,
         discriminator,
         batch_size=B,
         horizon=4,
@@ -274,19 +336,27 @@ def test_world_model_warmstart_uses_only_real_past_frames():
 
 
 def test_discriminator_learner_cpu_update_and_capture_reset():
+    amp_features = AMPFeatures(
+        AMPFeatureCfg(anchor_name="b0", body_names=["b1"]),
+        joint_names=("j0", "j1"),
+        body_names=("b0", "b1"),
+    )
+
     class DummyWindows:
-        observation_dim = 6
+        raw_dim = amp_features.raw_dim
+        observation_dim = amp_features.observation_dim
         num_frames = 2
         frame_stride = 1
 
         def __init__(self):
-            self.data = torch.randn(32, 2, 6)
+            self.data = torch.randn(32, 2, self.raw_dim)
 
         def sample(self, batch_size):
             return self.data[torch.randint(len(self.data), (batch_size,))]
 
-    learner = DiscriminatorLearner(6, DiscriminatorLearnerCfg(hidden_dims=(16, 8)))
+    learner = DiscriminatorLearner(amp_features, DiscriminatorLearnerCfg(hidden_dims=(16, 8)))
     assert not hasattr(learner.cfg, "compile")
+    assert learner.raw_dim == amp_features.raw_dim
     before = next(learner.discriminator.parameters()).detach().clone()
     metrics = learner.update(DummyWindows(), DummyWindows(), 4, 2)
     assert set(metrics) == {
@@ -305,6 +375,27 @@ def test_discriminator_learner_cpu_update_and_capture_reset():
         assert not learner.discriminator.training
         assert all(not parameter.requires_grad for parameter in learner.discriminator.parameters())
     assert learner.discriminator.training
+
+
+def test_amp_replay_buffer_stores_and_samples_complete_raw_windows():
+    from superamp.storage import AMPReplayBuffer
+
+    raw_dim = 2 * 2 + 13 * 2
+    buffer = AMPReplayBuffer(raw_dim, capacity=16, device="cpu", num_frames=2, frame_stride=1)
+    observations = [torch.full((3, raw_dim), float(step)) for step in range(3)]
+    dones = torch.tensor([False, True, False])
+    for observation in observations:
+        buffer.insert(observation, dones)
+    assert buffer.size == 9
+    assert buffer.raw_dim == raw_dim
+    windows = buffer.sample(4)
+    assert windows.shape == (4, 2, raw_dim)
+    assert torch.isfinite(windows).all()
+
+    full_windows = torch.cat((torch.full((2, buffer.window_length, raw_dim), 5.0),), dim=0)
+    before = buffer.size
+    buffer.insert_windows(full_windows)
+    assert buffer.size == before + 2
 
 
 def test_control_step_joint_acc_uses_control_dt_and_resets_history():

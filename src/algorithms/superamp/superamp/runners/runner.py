@@ -156,7 +156,7 @@ class SuperAmpRunner:
         }
         self.replay_buffer = ReplayBuffer(schema, cfg.replay_buffer_size, adapter.num_envs, device)
         self.amp_replay = AMPReplayBuffer(
-            self._wm.amp_features.observation_dim,
+            self._wm.amp_features.raw_dim,
             cfg.amp_replay_buffer_size,
             device,
             num_frames=amp_cfg.num_frames,
@@ -168,9 +168,12 @@ class SuperAmpRunner:
             frame_stride=amp_cfg.frame_stride,
             exclude_motion_names=tuple(cfg.amp_exclude_motion_names),
         )
-        if self.expert.observation_dim != self._wm.amp_features.observation_dim:
-            raise ValueError("Expert and world-model AMP feature widths must match")
-        self.discriminator_learner = DiscriminatorLearner(self.expert.observation_dim, amp_cfg, self.adapter.device)
+        if (
+            self.expert.raw_dim != self._wm.amp_features.raw_dim
+            or self.expert.observation_dim != self._wm.amp_features.observation_dim
+        ):
+            raise ValueError("Expert and world-model AMP raw/feature widths must match")
+        self.discriminator_learner = DiscriminatorLearner(self._wm.amp_features, amp_cfg, self.adapter.device)
 
     def _init_policy(self) -> None:
         cfg = self.cfg
@@ -180,6 +183,7 @@ class SuperAmpRunner:
             representation=self.representation,
             replay_buffer=self.replay_buffer,
             amp_features=self._wm.amp_features,
+            raw_encoder=self._wm.raw_encoder,
             discriminator=self.discriminator_learner,
             batch_size=cfg.policy.batch_size,
             horizon=cfg.policy.horizon,
@@ -200,27 +204,14 @@ class SuperAmpRunner:
 
     def _seed_sim_history(self) -> None:
         observations = self.adapter.observations()
-        self._init_sim_amp_history(observations["full_state"])
         sensor = self.representation.add_proprio_noise(observations["actor"])
         self._sim_history = sensor.unsqueeze(1).repeat(1, self.cfg.history_length, 1)
-
-    def _init_sim_amp_history(self, full_state: torch.Tensor) -> None:
-        adapter = self.adapter
-        device = adapter.device
-        # The newest frame is supplied by the current transition, so the ring stores only its history.
-        self._amp_history_length = self.amp_replay.window_length - 1
-        self._amp_history = torch.empty(
-            adapter.num_envs, self._amp_history_length, self._wm.amp_features.observation_dim, device=device
-        )
-        self._amp_history_count = torch.zeros(adapter.num_envs, dtype=torch.long, device=device)
-        self._amp_history_slots = torch.arange(1, self._amp_history_length + 1, device=device)
-        self._amp_history_slot = 0
-        self._current_amp = self._wm.amp_features.from_full_state(full_state)
 
     @torch.no_grad()
     def step(self, logger: TrainingLogger | None = None) -> torch.Tensor:
         """Collect a simulator step using actions from the current velocity actor."""
         obs = self.adapter.observations()
+        raw_observation = obs["amp"]
         actor_obs = build_actor_observations(self._sim_history, obs["goal"].clone())
         self.actor.update_normalization(actor_obs)
         actions = self.actor(actor_obs) + torch.randn_like(self.env.action_manager.action) * self.cfg.action_noise
@@ -259,7 +250,7 @@ class SuperAmpRunner:
             recovery_env=recovery_env,
         )
         self.replay_buffer.insert(TensorDict(fields, batch_size=[self.adapter.num_envs]))
-        self._record_sim_amp(next_obs["full_state"], next_state, rows, next_state_valid, dones)
+        self._record_sim_amp(raw_observation, dones)
         self.world_model_learner.update_normalization(state, actions)
         sensor = self.representation.add_proprio_noise(next_obs["actor"])
         self._sim_history = advance_proprio_history(self._sim_history, sensor, dones)
@@ -267,30 +258,8 @@ class SuperAmpRunner:
             logger.process_env_step(rewards, dones, extras)
         return rewards
 
-    def _record_sim_amp(
-        self,
-        observed_state: torch.Tensor,
-        next_state: torch.Tensor,
-        reset_rows: torch.Tensor,
-        next_state_valid: torch.Tensor,
-        dones: torch.Tensor,
-    ) -> None:
-        self._amp_history[:, self._amp_history_slot].copy_(self._current_amp)
-        self._current_amp = self._wm.amp_features.from_full_state(observed_state)
-        next_amp = self._current_amp.clone()
-        if reset_rows.numel():
-            next_amp[reset_rows] = self._wm.amp_features.from_full_state(next_state[reset_rows])
-        self._store_amp_windows(next_amp, next_state_valid, dones)
-
-    def _store_amp_windows(self, next_amp: torch.Tensor, next_state_valid: torch.Tensor, ended: torch.Tensor) -> None:
-        self._amp_history_count.add_(1).clamp_max_(self._amp_history_length)
-        ready = (self._amp_history_count == self._amp_history_length) & next_state_valid
-        rows = ready.nonzero(as_tuple=True)[0]
-        slots = (self._amp_history_slot + self._amp_history_slots) % self._amp_history_length
-        windows = torch.cat((self._amp_history[rows[:, None], slots], next_amp[rows, None]), dim=1)
-        self.amp_replay.insert(windows)
-        self._amp_history_slot = (self._amp_history_slot + 1) % self._amp_history_length
-        self._amp_history_count.masked_fill_(ended, 0)
+    def _record_sim_amp(self, raw_observation: torch.Tensor, dones: torch.Tensor) -> None:
+        self.amp_replay.insert(raw_observation, dones.bool())
 
     def _synchronize_cuda(self) -> None:
         if self.adapter.device.type == "cuda":

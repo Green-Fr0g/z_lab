@@ -11,13 +11,13 @@ class SuperAmpFeatureCfg:
     """Select joints and links converted into AMP discriminator features."""
 
     joints_names: list[str] | None = None
-    """Ordered policy joint names included as position/velocity features; None omits joints."""
+    """Ordered robot joint names included as position/velocity features; None omits joints."""
 
     anchor_name: str | None = None
-    """Tracked body defining the anchor frame for body features."""
+    """Robot body defining the anchor frame for body features."""
 
     body_names: list[str] | None = None
-    """Ordered tracked body names included as body features; None omits bodies."""
+    """Ordered robot body names included as body features; None omits bodies."""
 
 
 @configclass

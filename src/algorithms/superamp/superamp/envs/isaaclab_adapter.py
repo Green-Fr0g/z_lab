@@ -41,29 +41,51 @@ class IsaacLabSuperAmpAdapter:
 
         self.observation_dims: dict[str, int] = {}
         group_dims = self.env.observation_manager.group_obs_dim
-        for name in ("actor", "full_state", "goal"):
+        for name in ("actor", "full_state", "goal", "amp"):
             dims = group_dims.get(name)
             if not isinstance(dims, tuple) or len(dims) != 1:
                 raise ValueError(f"SuperAMP requires a flat {name!r} observation group")
             self.observation_dims[name] = dims[0]
 
-    def load_robot_model(self) -> RobotModel:
-        """Read the task's robot from the composed scene in action and tracking order."""
+    def _robot_prim(self):
         from isaaclab.sim.utils.queries import find_first_matching_prim
 
+        robot_prim = find_first_matching_prim(self.robot.cfg.prim_path, stage=self.env.scene.stage)
+        if robot_prim is None:
+            raise ValueError(f"No robot prim found for {self.robot.cfg.prim_path!r}")
+        return robot_prim
+
+    def load_robot_model(self) -> RobotModel:
+        """Read the task's robot from the composed scene in action and tracking order."""
         robot = self.robot
         body_names = self.env.cfg.full_state_body_names
         if robot.is_fixed_base or not body_names or body_names[0] != robot.body_names[0]:
             raise ValueError("The first tracked link must match the simulator's floating root link")
-        robot_prim = find_first_matching_prim(robot.cfg.prim_path, stage=self.env.scene.stage)
-        if robot_prim is None:
-            raise ValueError(f"No robot prim found for {robot.cfg.prim_path!r}")
-        return load_robot_model(robot_prim, self.action_term._joint_names, body_names)
+        return load_robot_model(self._robot_prim(), self.action_term._joint_names, body_names)
+
+    def load_full_robot_model(self) -> RobotModel:
+        """Read the complete robot link tree for raw AMP observations."""
+        robot = self.robot
+        if robot.is_fixed_base:
+            raise ValueError("AMP raw observations require a floating-root robot")
+        raw_bodies = self.raw_body_names()
+        root = raw_bodies[0]
+        ordered_bodies = [root, *(name for name in raw_bodies if name != root)]
+        return load_robot_model(self._robot_prim(), self.action_term._joint_names, ordered_bodies)
+
+    def raw_joint_names(self) -> list[str]:
+        """Return complete robot joint names in asset order."""
+        return list(self.robot.joint_names)
+
+    def raw_body_names(self) -> list[str]:
+        """Return complete robot link names in asset order."""
+        return list(self.robot.body_names)
 
     def observations(self) -> dict[str, torch.Tensor]:
-        """Read the manager observations and snapshot the xyzw full state."""
+        """Read the manager observations and snapshot the xyzw full and raw states."""
         observations = self.env.obs_buf
         return {
+            "amp": observations["amp"].clone(),
             "full_state": observations["full_state"].clone(),
             "actor": observations["actor"],
             "goal": observations["goal"],
@@ -228,6 +250,8 @@ class IsaacLabSuperAmpAdapter:
         return ExpertTransitions(
             motion_dir,
             feature,
+            self.raw_joint_names(),
+            self.raw_body_names(),
             control_dt=self.env.step_dt,
             num_frames=num_frames,
             frame_stride=frame_stride,

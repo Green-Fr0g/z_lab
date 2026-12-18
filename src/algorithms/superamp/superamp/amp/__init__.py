@@ -1,11 +1,11 @@
 """AMP feature extraction and imitation rewards."""
 
-from .features import AMPFeatureCfg, AMPFeatures, body_amp_features, feature_field, resolve_feature_selection
+from .features import AMPFeatureCfg, AMPFeatures, AMPStateEncoder, body_amp_features, feature_field
 
 __all__ = [
     "AMPFeatureCfg",
     "AMPFeatures",
+    "AMPStateEncoder",
     "body_amp_features",
     "feature_field",
-    "resolve_feature_selection",
 ]

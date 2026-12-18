@@ -17,6 +17,7 @@ from isaaclab.envs.mdp import (
 )
 
 from z_lab.tasks.amp.mdp.events import init_motion_loader, reset_from_motion_data
+from z_lab.tasks.amp.mdp.observations import amp_feature
 from z_lab.tasks.amp.mdp.rewards import (
     RootXYMovementBeforeStand,
     body_ang_vel_xy_l2,
