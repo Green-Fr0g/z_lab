@@ -109,7 +109,7 @@ def test_shoulder_recovery_height_uses_both_shoulders_and_local_ground():
             _delay_counters=torch.tensor([1, 0, 1]),
         ),
     )
-    expected = torch.tensor([-4.0 / 9.0, -torch.inf, 0.0]).exp() * 3.5
+    expected = torch.tensor([-4.0 / 9.0, -torch.inf, 0.0]).exp() * term.params["delay_env_rew_ratio"]
     torch.testing.assert_close(term.func(env, **term.params), expected)
     env.termination_manager = SimpleNamespace()
     assert not term.func(env, **term.params).any()
