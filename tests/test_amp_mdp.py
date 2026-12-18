@@ -205,10 +205,14 @@ def test_motion_reset_respects_recovery_split_and_joint_subset(tmp_path):
 def test_velocity_curriculum_reaches_limits_without_compounding():
     """Expand both endpoints by training progress, regardless of reset frequency."""
     cfg = UnitreeG123AmpEnvCfg()
-    # Use fixed endpoints to test interpolation independently of task tuning.
+    # Use fixed endpoints and duration to test interpolation independently of task tuning.
     cfg.commands.base_velocity.ranges.lin_vel_x = (-0.5, 1.0)
     cfg.commands.base_velocity.ranges.lin_vel_y = (-0.5, 0.5)
     cfg.commands.base_velocity.ranges.ang_vel_z = (-1.0, 1.0)
+    cfg.commands.base_velocity.limit_ranges.lin_vel_x = (-1.5, 3.0)
+    cfg.commands.base_velocity.limit_ranges.lin_vel_y = (-1.0, 1.0)
+    cfg.commands.base_velocity.limit_ranges.ang_vel_z = (-1.57, 1.57)
+    cfg.curriculum.command_vel.params["velocity_linear"] = {"start_step": 0, "during_steps": 120_000}
     term = SimpleNamespace(cfg=cfg.commands.base_velocity)
     env = SimpleNamespace(
         command_manager=SimpleNamespace(get_term=lambda name: term),
@@ -236,7 +240,7 @@ def test_velocity_curriculum_reaches_limits_without_compounding():
     term.cfg = custom_cfg.commands.base_velocity
     term.cfg.ranges.lin_vel_x = (-0.5, 1.0)
     term.cfg.limit_ranges.lin_vel_x = (-2.0, 4.0)
-    custom_cfg.curriculum.command_vel.params["num_steps"] = 100
+    custom_cfg.curriculum.command_vel.params["velocity_linear"] = {"start_step": 0, "during_steps": 100}
     curriculum = custom_cfg.curriculum.command_vel
     update = curriculum.func(curriculum, env)
     env.common_step_counter = 50

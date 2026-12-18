@@ -21,6 +21,8 @@ from isaaclab.utils.assets import ISAACLAB_NUCLEUS_DIR
 from isaaclab.utils.noise import UniformNoiseCfg as Unoise
 
 from z_lab.tasks.amp import mdp
+from z_lab.tasks.locomotion.mdp.commands import UniformLevelVelocityCommandCfg
+from z_lab.tasks.locomotion.mdp.curriculums import commands_vel_linear
 from z_lab.tasks.locomotion.mdp.physics import SimplePhysicsCfg
 from z_lab.tasks.locomotion.mdp.rewards import feet_slip, self_collision_cost
 
@@ -59,23 +61,25 @@ class AmpSceneCfg(InteractiveSceneCfg):
 
 @configclass
 class AmpCommandsCfg:
-    """Initial velocity ranges and final limits for the linear curriculum."""
+    """Velocity command modes and curriculum bounds for AMP."""
 
-    base_velocity = mdp.UniformLevelVelocityCommandCfg(
+    base_velocity = UniformLevelVelocityCommandCfg(
         asset_name="robot",
         resampling_time_range=(10.0, 10.0),
         rel_standing_envs=0.02,
         rel_heading_envs=1.0,
+        rel_lateral_envs=0.10,
+        rel_turning_envs=0.10,
         heading_command=False,
         debug_vis=True,
-        ranges=mdp.UniformLevelVelocityCommandCfg.Ranges(
-            lin_vel_x=(-0.2, 0.4),
-            lin_vel_y=(-0.2, 0.2),
+        ranges=UniformLevelVelocityCommandCfg.Ranges(
+            lin_vel_x=(-0.5, 0.5),
+            lin_vel_y=(-0.5, 0.5),
             ang_vel_z=(-0.5, 0.5),
         ),
-        limit_ranges=mdp.UniformLevelVelocityCommandCfg.Ranges(
-            lin_vel_x=(-1.5, 3.0),
-            lin_vel_y=(-1.0, 1.0),
+        limit_ranges=UniformLevelVelocityCommandCfg.Ranges(
+            lin_vel_x=(-2.0, 3.0),
+            lin_vel_y=(-1.5, 1.5),
             ang_vel_z=(-1.57, 1.57),
         ),
     )
@@ -264,10 +268,13 @@ class AmpCurriculumCfg:
         func=mdp.recovery_assist_force,
     )
     command_vel = CurrTerm(
-        func=mdp.commands_vel,
+        func=commands_vel_linear,
         params={
             "command_name": "base_velocity",
-            "num_steps": 3000 * 24,
+            "velocity_linear": {
+                "start_step": 0,
+                "during_steps": 3000 * 24,
+            },
         },
     )
 

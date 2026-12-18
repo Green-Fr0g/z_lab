@@ -10,7 +10,7 @@ import torch
 from isaaclab.envs.mdp.commands.velocity_command import UniformVelocityCommand
 from isaaclab.utils import configclass
 
-from z_lab.tasks.amp.mdp.commands import UniformLevelVelocityCommandCfg
+from z_lab.tasks.locomotion.mdp.commands import UniformLevelVelocityCommandCfg
 
 if TYPE_CHECKING:
     from isaaclab.envs import ManagerBasedEnv
