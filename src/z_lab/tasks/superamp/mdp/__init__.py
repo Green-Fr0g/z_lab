@@ -16,14 +16,11 @@ from isaaclab.envs.mdp import (
     time_out,
 )
 
-from z_lab.tasks.amp.mdp.events import init_motion_loader, reset_from_motion_data
-from z_lab.tasks.amp.mdp.observations import amp_feature
+from z_lab.tasks.amp.mdp.events import reset_from_motion_data
 from z_lab.tasks.amp.mdp.rewards import (
-    RootXYMovementBeforeStand,
     body_ang_vel_xy_l2,
     track_anchor_angular_velocity,
     track_anchor_linear_velocity,
-    track_shoulder_height,
 )
 from z_lab.tasks.supermimic.mdp.actions import BiasedJointPositionActionCfg
 from z_lab.tasks.supermimic.mdp.events import randomize_encoder_bias, randomize_foot_friction, randomize_torso_com

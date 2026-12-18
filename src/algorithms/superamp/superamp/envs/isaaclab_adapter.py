@@ -17,8 +17,6 @@ _EXP_REWARD_NAMES = ("track_lin_vel_xy", "track_ang_vel_z", "body_ang_vel_xy_l2"
 _TASK_REWARD_NAMES = (
     "is_terminated",
     *_EXP_REWARD_NAMES,
-    "track_shoulder_height",
-    "root_xy_movement",
     "joint_acc_l2",
     "action_rate_l2",
     "joint_pos_limits",
@@ -41,7 +39,7 @@ class IsaacLabSuperAmpAdapter:
 
         self.observation_dims: dict[str, int] = {}
         group_dims = self.env.observation_manager.group_obs_dim
-        for name in ("actor", "full_state", "goal", "amp"):
+        for name in ("actor", "full_state", "goal"):
             dims = group_dims.get(name)
             if not isinstance(dims, tuple) or len(dims) != 1:
                 raise ValueError(f"SuperAMP requires a flat {name!r} observation group")
@@ -82,10 +80,9 @@ class IsaacLabSuperAmpAdapter:
         return list(self.robot.body_names)
 
     def observations(self) -> dict[str, torch.Tensor]:
-        """Read the manager observations and snapshot the xyzw full and raw states."""
+        """Read the manager observations and snapshot the xyzw full state."""
         observations = self.env.obs_buf
         return {
-            "amp": observations["amp"].clone(),
             "full_state": observations["full_state"].clone(),
             "actor": observations["actor"],
             "goal": observations["goal"],
@@ -193,36 +190,12 @@ class IsaacLabSuperAmpAdapter:
         params: dict[str, dict] = {}
         for name in _EXP_REWARD_NAMES:
             cfg = manager.get_term_cfg(name)
-            params[name] = {
-                "std": float(cfg.params["std"]),
-                "mask_delay": bool(cfg.params.get("mask_delay", False)),
-                "delay_env_rew_ratio": float(cfg.params.get("delay_env_rew_ratio", 1.0)),
-            }
+            params[name] = {"std": float(cfg.params["std"])}
         for name in ("track_lin_vel_xy", "track_ang_vel_z"):
             cfg = manager.get_term_cfg(name)
             params[name]["anchor_index"] = self._tracked_body_index(cfg.params["anchor_cfg"])
         body_cfg = manager.get_term_cfg("body_ang_vel_xy_l2").params["body_cfg"]
         params["body_ang_vel_xy_l2"]["body_index"] = self._tracked_body_index(body_cfg)
-
-        shoulder_cfg = manager.get_term_cfg("track_shoulder_height")
-        shoulder_asset_cfg = shoulder_cfg.params["asset_cfg"]
-        shoulder_indices = [
-            self._tracked_body_index_from_id(body_id, "track_shoulder_height")
-            for body_id in self._body_ids(shoulder_asset_cfg)
-        ]
-        params["track_shoulder_height"] = {
-            "std": float(shoulder_cfg.params["std"]),
-            "target_height": float(shoulder_cfg.params["target_height"]),
-            "shoulder_indices": shoulder_indices,
-            "mask_delay": bool(shoulder_cfg.params.get("mask_delay", False)),
-            "delay_env_rew_ratio": float(shoulder_cfg.params.get("delay_env_rew_ratio", 1.0)),
-        }
-        root_term = manager.get_term_cfg("root_xy_movement")
-        root_height = self.robot.data.default_root_pose.torch[:, 2] - self.env.scene.env_origins[:, 2]
-        params["root_xy_movement"] = {
-            "stand_threshold": float(root_term.params["stand_threshold"]),
-            "target_root_height": float(root_height.mean().item()),
-        }
         return params
 
     def base_height_limit(self) -> float | None:

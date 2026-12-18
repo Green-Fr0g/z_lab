@@ -9,7 +9,6 @@ from typing import Any
 
 import numpy as np
 import torch
-from rsl_rl.storage import AMPReplayBuffer as RslAmpReplayBuffer
 
 from ..amp import AMPFeatures
 
@@ -124,8 +123,29 @@ class ExpertTransitions:
         )
 
 
-class AMPReplayBuffer(RslAmpReplayBuffer):
-    """Store complete raw policy windows and sample strided raw window batches."""
+class AMPReplayBuffer:
+    """Store complete raw imagined policy windows in a fixed-capacity ring."""
+
+    def __init__(
+        self,
+        observation_dim: int,
+        capacity: int,
+        device: str | torch.device = "cpu",
+        *,
+        num_frames: int = 2,
+        frame_stride: int = 1,
+    ) -> None:
+        if observation_dim <= 0 or capacity <= 0:
+            raise ValueError("observation_dim and capacity must be positive")
+        self.observation_dim = observation_dim
+        self.capacity = capacity
+        self.device = torch.device(device)
+        self.num_frames = num_frames
+        self.frame_stride = frame_stride
+        self.window_length = _window_length(num_frames, frame_stride)
+        self.size = 0
+        self._position = 0
+        self._windows = torch.empty(capacity, num_frames, observation_dim, device=self.device)
 
     @property
     def raw_dim(self) -> int:
@@ -133,7 +153,7 @@ class AMPReplayBuffer(RslAmpReplayBuffer):
 
     @torch.no_grad()
     def insert_windows(self, windows: torch.Tensor) -> None:
-        """Store prebuilt raw windows of shape (batch_size, window_length, raw_dim)."""
+        """Store raw windows of shape (batch_size, window_length, raw_dim)."""
         expected_shape = (self.window_length, self.observation_dim)
         if windows.ndim != 3 or windows.shape[1:] != expected_shape:
             raise ValueError(f"AMP windows must have shape (batch_size, {expected_shape[0]}, {expected_shape[1]})")
@@ -141,11 +161,26 @@ class AMPReplayBuffer(RslAmpReplayBuffer):
         count = len(windows)
         if count == 0:
             return
-        position = self._written % self.capacity
-        first_count = min(count, self.capacity - position)
-        self._windows[position : position + first_count].copy_(windows[:first_count])
+        first_count = min(count, self.capacity - self._position)
+        end = self._position + first_count
+        self._windows[self._position : end].copy_(windows[:first_count])
         self._windows[: count - first_count].copy_(windows[first_count:])
-        self._written += count
+        self._position = (self._position + count) % self.capacity
+        self.size = min(self.size + count, self.capacity)
+
+    def sample(self, batch_size: int) -> torch.Tensor:
+        """Sample raw stored windows of shape (batch_size, num_frames, raw_dim)."""
+        if batch_size <= 0:
+            raise ValueError("batch_size must be positive")
+        if self.size == 0:
+            raise RuntimeError("Cannot sample from an empty AMP replay buffer")
+        indices = torch.randint(self.size, (batch_size,), device=self.device)
+        return self._windows[indices]
+
+    def feed_forward_generator(self, num_mini_batches: int, mini_batch_size: int) -> Iterable[torch.Tensor]:
+        """Yield raw replay window batches for the requested number of optimizer updates."""
+        for _ in range(num_mini_batches):
+            yield self.sample(mini_batch_size)
 
 
 def _window_length(num_frames: int, frame_stride: int) -> int:

@@ -103,64 +103,20 @@ class WorldModelEnv(WorldModelRollout):
         self.amp_history_length = (amp_cfg.num_frames - 1) * amp_cfg.frame_stride
         self._start_history_length = max(self.history_length, self.amp_history_length)
         self.task_coef = amp_cfg.task_coef
-        max_task_reward = representation.dt * sum(
-            self._max_reward_contribution(name, weight) for name, weight in reward_weights.items()
-        )
+        max_task_reward = representation.dt * sum(max(weight, 0.0) for weight in reward_weights.values())
         self.max_step_reward = self.task_coef * max_task_reward + (1.0 - self.task_coef) * amp_cfg.reward_coef
-        device = representation.default_joint_pos.device
-        self.recovery_env = torch.zeros(batch_size, dtype=torch.bool, device=device)
-        self._prev_root_xy = torch.zeros(batch_size, 2, device=device)
 
     def _extract_reward_params(self) -> None:
         """Cache scalar reward parameters so rollout code stays graph safe."""
         params = self.reward_params
-        weights = self.reward_weights
-        fallback_anchor = 0
-        for name in ("track_lin_vel_xy", "track_ang_vel_z"):
+        for name, prefix in (("track_lin_vel_xy", "lin"), ("track_ang_vel_z", "ang")):
             entry = params.get(name, {})
-            std = float(entry.get("std", 1.0))
-            anchor = int(entry.get("anchor_index", fallback_anchor))
-            mask_delay = bool(entry.get("mask_delay", False))
-            ratio = float(entry.get("delay_env_rew_ratio", 1.0))
-            setattr(self, f"_{'lin' if name == 'track_lin_vel_xy' else 'ang'}_std", std)
-            setattr(self, f"_{'lin' if name == 'track_lin_vel_xy' else 'ang'}_anchor", anchor)
-            setattr(self, f"_{'lin' if name == 'track_lin_vel_xy' else 'ang'}_mask_delay", mask_delay)
-            setattr(self, f"_{'lin' if name == 'track_lin_vel_xy' else 'ang'}_ratio", ratio)
+            setattr(self, f"_{prefix}_std", float(entry.get("std", 1.0)))
+            setattr(self, f"_{prefix}_anchor", int(entry.get("anchor_index", 0)))
         body = params.get("body_ang_vel_xy_l2", {})
         self._body_std = float(body.get("std", 1.0))
         self._body_index = int(body.get("body_index", 0))
-        self._body_mask_delay = bool(body.get("mask_delay", False))
-        self._body_ratio = float(body.get("delay_env_rew_ratio", 1.0))
-
-        shoulder = params.get("track_shoulder_height")
-        self._has_shoulder = bool(shoulder and shoulder.get("shoulder_indices"))
-        self._shoulder_std = float(shoulder.get("std", 0.3)) if shoulder else 0.3
-        self._shoulder_target = float(shoulder.get("target_height", 0.0)) if shoulder else 0.0
-        self._shoulder_mask_delay = bool(shoulder.get("mask_delay", False)) if shoulder else False
-        self._shoulder_ratio = float(shoulder.get("delay_env_rew_ratio", 1.0)) if shoulder else 1.0
-        device = self.representation.default_joint_pos.device
-        self._shoulder_indices: torch.Tensor | None = None
-        if self._has_shoulder:
-            self._shoulder_indices = torch.tensor(
-                [int(index) for index in shoulder["shoulder_indices"]], dtype=torch.long, device=device
-            )
-        root_xy = params.get("root_xy_movement", {})
-        self._stand_threshold = float(root_xy.get("stand_threshold", 0.1))
-        self._target_root_height = float(root_xy.get("target_root_height", 0.8))
-        self._root_xy_enabled = "root_xy_movement" in weights
-        self._terminated_enabled = "is_terminated" in weights
-
-    def _max_reward_contribution(self, name: str, weight: float) -> float:
-        if weight <= 0.0:
-            return 0.0
-        entry = self.reward_params.get(name, {})
-        if name == "track_shoulder_height":
-            if not bool(entry.get("mask_delay", False)):
-                return 0.0
-            return weight * max(0.0, float(entry.get("delay_env_rew_ratio", 1.0)))
-        if bool(entry.get("mask_delay", False)):
-            return weight * max(1.0, float(entry.get("delay_env_rew_ratio", 1.0)))
-        return weight
+        self._terminated_enabled = "is_terminated" in self.reward_weights
 
     def get_observations(self) -> TensorDict:
         """Build observations for the velocity actor and optional critic."""
@@ -194,13 +150,6 @@ class WorldModelEnv(WorldModelRollout):
         self.joint_state = self.representation.joint_state(self.rep_state)
         self.last_action = batch["prev_action"].detach()
         self.sim_ctx = batch["sim_ctx"]
-        if "recovery_env" in batch:
-            self.recovery_env = batch["recovery_env"].detach().to(dtype=torch.bool)
-        else:
-            self.recovery_env = torch.zeros(
-                self.batch_size, dtype=torch.bool, device=self.representation.default_joint_pos.device
-            )
-        self._prev_root_xy = self.aux_state[:, :2].detach().clone()
         self._on_reset(batch)
         return self.get_observations()
 
@@ -251,16 +200,6 @@ class WorldModelEnv(WorldModelRollout):
             failed = failed | (aux_state[:, 2] < self.base_height_limit)
         return failed
 
-    def _delayed_failure_mask(self, aux_state: torch.Tensor) -> torch.Tensor:
-        return self.recovery_env & self._failure_mask(aux_state)
-
-    def _scale_delayed(
-        self, reward: torch.Tensor, delayed_failure: torch.Tensor, mask_delay: bool, ratio: float
-    ) -> torch.Tensor:
-        if not mask_delay:
-            return reward
-        return torch.where(delayed_failure, reward * ratio, reward)
-
     def _wm_step(
         self, action: torch.Tensor
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
@@ -279,8 +218,7 @@ class WorldModelEnv(WorldModelRollout):
         return next_aux, next_rep, next_joint_state, reward, termination
 
     def _compute_term_prob(self, next_aux: torch.Tensor) -> torch.Tensor:
-        probability = self._failure_prob(next_aux)
-        return probability * (~self.recovery_env).to(probability.dtype)
+        return self._failure_prob(next_aux)
 
     def _on_reset(self, batch: TensorDict) -> None:
         self.goal_window = batch["goal_window"]
@@ -324,8 +262,7 @@ class WorldModelEnv(WorldModelRollout):
         goal: torch.Tensor,
         action: torch.Tensor,
     ) -> torch.Tensor:
-        positions, rotations, linear, angular = bodies
-        delayed_failure = self._delayed_failure_mask(aux_state)
+        _, rotations, linear, angular = bodies
 
         anchor_rot = rotations[:, self._lin_anchor]
         cos_yaw = anchor_rot[:, 0, 0]
@@ -338,14 +275,12 @@ class WorldModelEnv(WorldModelRollout):
         target_w = torch.stack((target_x, target_y, torch.zeros_like(target_x)), dim=-1)
         lin_error = (target_w - linear[:, self._lin_anchor, :]).square().sum(-1)
         lin_reward = torch.exp(-lin_error / self._lin_std**2)
-        lin_reward = self._scale_delayed(lin_reward, delayed_failure, self._lin_mask_delay, self._lin_ratio)
 
         ang_anchor = rotations[:, self._ang_anchor]
         ang_w = angular[:, self._ang_anchor, :]
         ang_b = small_matmul(ang_anchor.transpose(-1, -2), ang_w.unsqueeze(-1)).squeeze(-1)
         ang_error = (ang_w[:, 2] - goal[:, 2]).square() + ang_b[:, :2].square().sum(-1)
         ang_reward = torch.exp(-ang_error / self._ang_std**2)
-        ang_reward = self._scale_delayed(ang_reward, delayed_failure, self._ang_mask_delay, self._ang_ratio)
 
         body_rot = rotations[:, self._body_index]
         body_ang_vel_b = small_matmul(body_rot.transpose(-1, -2), angular[:, self._body_index].unsqueeze(-1)).squeeze(
@@ -353,7 +288,6 @@ class WorldModelEnv(WorldModelRollout):
         )
         body_ang_error = body_ang_vel_b[:, :2].square().sum(-1)
         body_ang_reward = torch.exp(-body_ang_error / self._body_std**2)
-        body_ang_reward = self._scale_delayed(body_ang_reward, delayed_failure, self._body_mask_delay, self._body_ratio)
 
         joints, joint_vel = joint_state.split(self.representation.num_joints, dim=-1)
         prev_joint_vel = self.joint_state[:, self.representation.num_joints :]
@@ -369,35 +303,10 @@ class WorldModelEnv(WorldModelRollout):
             "action_rate_l2": (action - self.last_action).square().sum(-1),
             "joint_pos_limits": joint_error,
         }
-        if self._has_shoulder and self._shoulder_indices is not None:
-            shoulder_height = positions.index_select(-2, self._shoulder_indices)[..., 2].mean(-1)
-            shoulder_reward = torch.exp(-(shoulder_height - self._shoulder_target).square() / self._shoulder_std**2)
-            if self._shoulder_mask_delay:
-                shoulder_value = torch.where(
-                    delayed_failure, shoulder_reward * self._shoulder_ratio, torch.zeros_like(shoulder_reward)
-                )
-            else:
-                shoulder_value = torch.zeros_like(shoulder_reward)
-            terms["track_shoulder_height"] = shoulder_value
-        else:
-            terms["track_shoulder_height"] = torch.zeros_like(lin_reward)
-        if self._root_xy_enabled:
-            root_xy = aux_state[:, :2]
-            delta = root_xy - self._prev_root_xy
-            cost = torch.sqrt(delta.square().sum(-1) + 1e-12)
-            before_stand = (aux_state[:, 2] - self._target_root_height).abs() > self._stand_threshold
-            terms["root_xy_movement"] = torch.where(delayed_failure & before_stand, cost, torch.zeros_like(cost))
-            with torch.no_grad():
-                self._prev_root_xy.copy_(root_xy.detach())
-        else:
-            terms["root_xy_movement"] = torch.zeros_like(lin_reward)
         if self._terminated_enabled:
             failure_probability = self._failure_prob(aux_state)
-            failed = self._failure_mask(aux_state)
-            not_recovery = (~self.recovery_env).to(failure_probability.dtype)
-            soft_terminal = failure_probability * not_recovery
-            hard_terminal = (failed & ~self.recovery_env).to(failure_probability.dtype)
-            terms["is_terminated"] = hard_terminal + (soft_terminal - soft_terminal.detach())
+            failed = self._failure_mask(aux_state).to(failure_probability.dtype)
+            terms["is_terminated"] = failed + (failure_probability - failure_probability.detach())
         else:
             terms["is_terminated"] = torch.zeros_like(lin_reward)
         return self.representation.dt * sum(

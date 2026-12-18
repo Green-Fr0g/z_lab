@@ -1,7 +1,6 @@
 """Shared manager-based environments for SuperAMP locomotion."""
 
 import math
-from dataclasses import MISSING
 
 from isaaclab.envs import ManagerBasedRLEnvCfg
 from isaaclab.managers import CurriculumTermCfg as CurrTerm
@@ -53,16 +52,8 @@ class CommandsCfg:
 
 @configclass
 class EventsCfg(SuperMimicEventsCfg):
-    """Startup randomization, expert resets with recovery clips, and delayed termination."""
+    """Startup randomization and normal expert motion resets."""
 
-    init_motion_loader = EventTerm(
-        func=mdp.init_motion_loader,
-        mode="startup",
-        params={
-            "delay_reset_env_ratio": 0.4,
-            "max_delay_steps": 250,
-        },
-    )
     reset_from_motion = EventTerm(
         func=mdp.reset_from_motion_data,
         mode="reset",
@@ -70,7 +61,6 @@ class EventsCfg(SuperMimicEventsCfg):
             "motion_dir": "",
             "root_name": "",
             "asset_cfg": SceneEntityCfg("robot", joint_names=".*", preserve_order=True),
-            "recovery_motion_names": (),
         },
     )
 
@@ -136,32 +126,17 @@ class MaxCoordStateCfg(ObsGroup):
 
 
 @configclass
-class AmpCfg(ObsGroup):
-    """Complete raw robot data for AMP feature conversion, matching the AMP task."""
-
-    amp_feature = ObsTerm(
-        func=mdp.amp_feature,
-        params={"asset_cfg": SceneEntityCfg("robot", preserve_order=True)},
-    )
-
-    def __post_init__(self) -> None:
-        self.enable_corruption = False
-        self.concatenate_terms = True
-
-
-@configclass
 class ObservationsCfg:
-    """Proprioception, world-model state, velocity goal, and raw AMP observation."""
+    """Proprioception, world-model state, and velocity goal."""
 
     actor: ActorCfg = ActorCfg()
     full_state: GenCoordStateCfg | MaxCoordStateCfg = GenCoordStateCfg()
     goal: GoalCfg = GoalCfg()
-    amp: AmpCfg = AmpCfg()
 
 
 @configclass
 class RewardsCfg:
-    """Velocity tracking, recovery, and regularization terms matched by the world model."""
+    """Velocity tracking and regularization terms matched by the world model."""
 
     is_terminated = RewTerm(func=mdp.is_terminated, weight=0.0)
     track_lin_vel_xy = RewTerm(
@@ -171,7 +146,6 @@ class RewardsCfg:
             "std": 1.0,
             "command_name": "base_velocity",
             "anchor_cfg": SceneEntityCfg("robot"),
-            "mask_delay": True,
         },
     )
     track_ang_vel_z = RewTerm(
@@ -181,32 +155,12 @@ class RewardsCfg:
             "std": 1.0,
             "command_name": "base_velocity",
             "anchor_cfg": SceneEntityCfg("robot"),
-            "mask_delay": True,
-        },
-    )
-    track_shoulder_height = RewTerm(
-        func=mdp.track_shoulder_height,
-        weight=0.0,
-        params={
-            "asset_cfg": SceneEntityCfg("robot"),
-            "target_height": MISSING,
-            "std": 0.3,
-            "mask_delay": True,
-            "delay_env_rew_ratio": 2.5,
-        },
-    )
-    root_xy_movement = RewTerm(
-        func=mdp.RootXYMovementBeforeStand,
-        weight=0.0,
-        params={
-            "asset_cfg": SceneEntityCfg("robot"),
-            "stand_threshold": 0.1,
         },
     )
     body_ang_vel_xy_l2 = RewTerm(
         func=mdp.body_ang_vel_xy_l2,
         weight=0.0,
-        params={"std": 3.14, "body_cfg": SceneEntityCfg("robot"), "mask_delay": True},
+        params={"std": 3.14, "body_cfg": SceneEntityCfg("robot")},
     )
     joint_acc_l2 = RewTerm(
         func=mdp.ControlStepJointAccL2,
@@ -266,12 +220,10 @@ class SuperAmpGenCoordEnvCfg(ManagerBasedRLEnvCfg):
         self.sim.physics_material = self.scene.terrain.physics_material
 
     def play_mode(self) -> None:
-        """Evaluate unassisted recovery over the final curriculum ranges."""
+        """Sample playback commands over the final curriculum ranges."""
         super().play_mode()
         self.scene.num_envs = 20
         self.curriculum.velocity_levels = None
-
-        self.events.init_motion_loader.params["delay_reset_env_ratio"] = 1.0
 
         base_velocity = self.commands.base_velocity
         play_ranges = base_velocity.limit_ranges.copy()

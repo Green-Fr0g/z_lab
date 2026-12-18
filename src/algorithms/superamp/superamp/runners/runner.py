@@ -152,7 +152,6 @@ class SuperAmpRunner:
             "sim_ctx": FieldSpec(self._wm.sim_context_dim),
             "terminated": FieldSpec(dtype=torch.bool),
             "truncated": FieldSpec(dtype=torch.bool),
-            "recovery_env": FieldSpec(dtype=torch.bool),
         }
         self.replay_buffer = ReplayBuffer(schema, cfg.replay_buffer_size, adapter.num_envs, device)
         self.amp_replay = AMPReplayBuffer(
@@ -211,7 +210,6 @@ class SuperAmpRunner:
     def step(self, logger: TrainingLogger | None = None) -> torch.Tensor:
         """Collect a simulator step using actions from the current velocity actor."""
         obs = self.adapter.observations()
-        raw_observation = obs["amp"]
         actor_obs = build_actor_observations(self._sim_history, obs["goal"].clone())
         self.actor.update_normalization(actor_obs)
         actions = self.actor(actor_obs) + torch.randn_like(self.env.action_manager.action) * self.cfg.action_noise
@@ -225,11 +223,6 @@ class SuperAmpRunner:
             "sim_ctx": self.adapter.sim_context(),
         }
         next_obs, rewards, terminated, truncated, extras = self.adapter.step(actions)
-        recovery_env = getattr(self.env, "amp_recovery_env_mask", None)
-        if recovery_env is None:
-            recovery_env = torch.zeros(self.adapter.num_envs, dtype=torch.bool, device=self.adapter.device)
-        else:
-            recovery_env = recovery_env.clone()
 
         dones = terminated | truncated
         # Isaac Lab's reset_buf covers automatic resets. GUI resets can also set terminated,
@@ -247,10 +240,8 @@ class SuperAmpRunner:
             next_state_valid=next_state_valid,
             terminated=terminated,
             truncated=truncated,
-            recovery_env=recovery_env,
         )
         self.replay_buffer.insert(TensorDict(fields, batch_size=[self.adapter.num_envs]))
-        self._record_sim_amp(raw_observation, dones)
         self.world_model_learner.update_normalization(state, actions)
         sensor = self.representation.add_proprio_noise(next_obs["actor"])
         self._sim_history = advance_proprio_history(self._sim_history, sensor, dones)
@@ -258,8 +249,22 @@ class SuperAmpRunner:
             logger.process_env_step(rewards, dones, extras)
         return rewards
 
-    def _record_sim_amp(self, raw_observation: torch.Tensor, dones: torch.Tensor) -> None:
-        self.amp_replay.insert(raw_observation, dones.bool())
+    @torch.no_grad()
+    def _collect_imagined_windows(self) -> None:
+        """Collect policy AMP raw windows from imagined velocity-policy rollouts."""
+        env = self.world_model_env
+        horizon = max(self.cfg.policy.horizon, self.amp_replay.window_length)
+        starts = self.replay_buffer.sample_rollout(
+            max(env.history_length, self.amp_replay.window_length - 1), horizon, self.cfg.policy.batch_size
+        )
+        observations = env.reset(starts)
+        alive = torch.ones(env.batch_size, dtype=torch.bool, device=self.adapter.device)
+        for _step in range(horizon):
+            actions = self.actor(observations)
+            actions = actions + torch.randn_like(actions) * self.cfg.action_noise
+            observations, _, termination = env.step(actions)
+            self.amp_replay.insert_windows(env.last_amp_window[alive])
+            alive = alive & (torch.rand_like(termination) >= termination)
 
     def _synchronize_cuda(self) -> None:
         if self.adapter.device.type == "cuda":
@@ -296,6 +301,7 @@ class SuperAmpRunner:
         return world_model_time, policy_time
 
     def _update_policy(self) -> dict[str, torch.Tensor]:
+        self._collect_imagined_windows()
         if not self.amp_replay.size:
             return {}
         num_batches, self._amp_update_credit = divmod(self._amp_update_credit, self.cfg.discriminator.num_steps_per_env)

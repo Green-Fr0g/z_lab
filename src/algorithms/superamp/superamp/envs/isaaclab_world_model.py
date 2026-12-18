@@ -66,8 +66,6 @@ def build_world_model_from_state(
     raw_joint_names = adapter.raw_joint_names()
     raw_body_names = adapter.raw_body_names()
     amp_features = AMPFeatures(feature, raw_joint_names, raw_body_names)
-    if observations["amp"].shape[-1] != amp_features.raw_dim:
-        raise ValueError("Task AMP observation width does not match the complete raw AMP layout")
     full_robot_model = adapter.load_full_robot_model()
     full_fk = ForwardKinematics(full_robot_model, dtype=default_joint_pos.dtype, device=adapter.device)
     raw_encoder = AMPStateEncoder(
