@@ -218,7 +218,7 @@ class AmpEventsCfg:
         params={
             "initial_force": 0.0,
             "start_steps": 0,
-            "duration_steps": 5000 * 24,
+            "duration_steps": 2000 * 24,
             "asset_cfg": SceneEntityCfg("robot", body_names=()),
         },
     )
@@ -267,7 +267,7 @@ class AmpCurriculumCfg:
         func=mdp.commands_vel,
         params={
             "command_name": "base_velocity",
-            "num_steps": 5000 * 24,
+            "num_steps": 3000 * 24,
         },
     )
 
@@ -308,7 +308,7 @@ class AmpRewardsCfg:
             "target_height": MISSING,
             "std": 0.3,
             "mask_delay": True,
-            "delay_env_rew_ratio": 3.5,
+            "delay_env_rew_ratio": 2.5,
         },
     )
     root_xy_movement = RewTerm(

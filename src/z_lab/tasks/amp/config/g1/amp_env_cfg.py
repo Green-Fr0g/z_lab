@@ -95,6 +95,6 @@ class UnitreeG1AmpEnvCfg(AmpEnvCfg):
         self.events.reset_from_motion.params["root_name"] = self.root_link_name
         self.events.base_com.params["asset_cfg"].body_names = [self.anchor_link_name]
         self.events.recovery_assist.params["asset_cfg"].body_names = [self.anchor_link_name]
-        self.events.recovery_assist.params["initial_force"] = 200.0
+        self.events.recovery_assist.params["initial_force"] = 150.0
         self.events.recovery_assist.params["start_steps"] = 1000 * 24
         self.events.randomize_rigid_body_material.params["asset_cfg"].body_names = self.foot_links

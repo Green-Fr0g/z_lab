@@ -115,7 +115,7 @@ class UnitreeG123AmpEnvCfg(AmpEnvCfg):
 
         # recovery assistance: world +Z force in N, decayed over control steps
         self.events.recovery_assist.params["asset_cfg"].body_names = [self.anchor_link_name]
-        self.events.recovery_assist.params["initial_force"] = 200.0
+        self.events.recovery_assist.params["initial_force"] = 150.0
         # Global control steps; 24 steps per training iteration.
         self.events.recovery_assist.params["start_steps"] = 1000 * 24
 
