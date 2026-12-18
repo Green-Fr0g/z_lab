@@ -106,6 +106,10 @@ class MotionCommand(MimicMotionCommand):
 
     def __init__(self, cfg: MotionCommandCfg, env: ManagerBasedRLEnv) -> None:
         super().__init__(cfg, env)
+        # Match upstream mjlab's 0.2 s motion-command bins.
+        self.bin_count = int(self.motion.time_step_total // (0.2 / self._env.step_dt)) + 1
+        self.bin_failed_count = torch.zeros(self.bin_count, dtype=torch.float, device=self.device)
+        self._current_bin_failed = torch.zeros(self.bin_count, dtype=torch.float, device=self.device)
         self._sampling_probs = torch.full((self.bin_count,), 1 / self.bin_count, device=self.device)
         if not 0 <= cfg.play_clip < len(self.motion.motion_names):
             raise ValueError(f"Invalid SuperMimic clip index {cfg.play_clip}.")
@@ -142,10 +146,32 @@ class MotionCommand(MimicMotionCommand):
             raise ValueError("Sampling weights must be finite, nonnegative, and have a positive sum.")
         self._sampling_probs.copy_(probs / probs.sum())
 
-    def _adaptive_sampling_probs(self, env_ids: torch.Tensor) -> torch.Tensor:
-        """Record episode failures and return the distribution for the next reset."""
+    def _sample_bins(self, env_ids: torch.Tensor, probs: torch.Tensor) -> torch.Tensor:
+        """Draw reset frames from a normalized per-bin distribution."""
+        sampled_bins = torch.multinomial(probs, len(env_ids), replacement=True)
+        total = self.motion.time_step_total - 2
+        bins = sampled_bins.clamp_(max=self.bin_count - 1)
+        lower = (bins * total) // self.bin_count
+        span = (((bins + 1) * total) // self.bin_count - lower).clamp_(min=1)
+        jitter = (sample_uniform(0.0, 1.0, (len(env_ids),), self.device) * span).long()
+        entropy = -(probs * (probs + 1e-12).log()).sum()
+        self.metrics["sampling_entropy"][:] = entropy / math.log(self.bin_count) if self.bin_count > 1 else 1.0
+        top_prob, top_bin = probs.max(dim=0)
+        self.metrics["sampling_top1_prob"][:] = top_prob
+        self.metrics["sampling_top1_bin"][:] = top_bin.float() / self.bin_count
+        return (lower + jitter).clamp_(max=total)
+
+    def _start_sampling(self, env_ids: torch.Tensor) -> torch.Tensor:
+        """Return the fixed playback start frame for every environment."""
+        start = self.motion.motion_starts[self.cfg.play_clip] + self.cfg.play_frame
+        return start.expand(len(env_ids))
+
+    def _adaptive_sampling(self, env_ids: torch.Tensor) -> torch.Tensor:
+        """Record episode failures and draw reset frames from the adaptive distribution."""
         failed = self._env.termination_manager.terminated[env_ids] & (self._env.episode_length_buf[env_ids] > 0)
-        frame_bins = self.time_steps[env_ids] * self.bin_count // self.motion.time_step_total
+        frame_bins = (self.time_steps[env_ids] * self.bin_count // self.motion.time_step_total).clamp_max(
+            self.bin_count - 1
+        )
         self._current_bin_failed.scatter_add_(0, frame_bins, failed.to(self._current_bin_failed.dtype))
 
         failure_counts = self.bin_failed_count
@@ -159,14 +185,18 @@ class MotionCommand(MimicMotionCommand):
             weights = torch.nn.functional.conv1d(weights, self.kernel.view(1, 1, -1)).flatten()
         total = weights.sum()
         probs = torch.where(total > 0, weights / total, 1.0 / self.bin_count)
+        return self._sample_bins(env_ids, probs)
 
-        top_prob, top_bin = probs.max(dim=0)
-        self.metrics["sampling_entropy"][:] = (
-            torch.special.entr(probs).sum() / math.log(self.bin_count) if self.bin_count > 1 else 1.0
-        )
-        self.metrics["sampling_top1_prob"][:] = top_prob
-        self.metrics["sampling_top1_bin"][:] = top_bin / self.bin_count
-        return probs
+    def _external_sampling(self, env_ids: torch.Tensor) -> torch.Tensor:
+        """Draw reset frames from the externally supplied sampling distribution."""
+        return self._sample_bins(env_ids, self._sampling_probs)
+
+    def _uniform_sampling(self, env_ids: torch.Tensor) -> torch.Tensor:
+        """Draw reset frames uniformly and update the uniform-sampling metrics."""
+        self.metrics["sampling_entropy"][:] = 1.0
+        self.metrics["sampling_top1_prob"][:] = 1.0 / self.bin_count
+        self.metrics["sampling_top1_bin"][:] = 0.5
+        return torch.randint(0, self.motion.time_step_total - 1, (len(env_ids),), device=self.device)
 
     def _resample_command(self, env_ids: Sequence[int] | slice) -> None:
         if isinstance(env_ids, slice):
@@ -178,29 +208,21 @@ class MotionCommand(MimicMotionCommand):
             return
 
         if self.cfg.sampling_mode == "start":
-            start = self.motion.motion_starts[self.cfg.play_clip] + self.cfg.play_frame
-            frames = start.expand(count)
-        elif self.cfg.sampling_mode in ("adaptive", "external"):
-            probs = (
-                self._adaptive_sampling_probs(env_ids) if self.cfg.sampling_mode == "adaptive" else self._sampling_probs
-            )
-            bins = torch.multinomial(probs, count, replacement=True)
-            fractions = (bins + torch.rand(count, device=self.device)) / self.bin_count
-            frames = (fractions * self.motion.time_step_total).long().clamp_max(self.motion.time_step_total - 1)
-            frames = torch.minimum(frames, self.motion.clip_end(frames) - 2)
+            frames = self._start_sampling(env_ids)
+        elif self.cfg.sampling_mode == "adaptive":
+            frames = self._adaptive_sampling(env_ids)
+        elif self.cfg.sampling_mode == "external":
+            frames = self._external_sampling(env_ids)
+        elif self.cfg.sampling_mode == "uniform":
+            frames = self._uniform_sampling(env_ids)
         else:
-            # One slot per valid start frame, omitting every clip's last frame.
-            valid_ends = self.motion.motion_ends - torch.arange(
-                1, len(self.motion.motion_names) + 1, device=self.device
-            )
-            slots = torch.randint(
-                self.motion.time_step_total - len(self.motion.motion_names), (count,), device=self.device
-            )
-            frames = slots + torch.searchsorted(valid_ends, slots, right=True)
+            raise ValueError(f"Unsupported motion sampling mode: {self.cfg.sampling_mode!r}.")
+        on_last = frames == self.motion.clip_end(frames) - 1
+        frames = torch.where(on_last, frames - 1, frames)
         self.time_steps[env_ids] = frames
 
-        pose_delta = self._sample_root_delta(self.cfg.pose_range, count)
-        twist_delta = self._sample_root_delta(self.cfg.velocity_range, count)
+        pose_delta = sample_uniform(self.pose_bounds[:, 0], self.pose_bounds[:, 1], (count, 6), self.device)
+        twist_delta = sample_uniform(self.velocity_bounds[:, 0], self.velocity_bounds[:, 1], (count, 6), self.device)
         pos = self.motion.root_pos_w[frames] + self._env.scene.env_origins[env_ids] + pose_delta[:, :3]
         quat = quat_mul(quat_from_euler_xyz(*pose_delta[:, 3:].unbind(-1)), self.motion.root_quat_w[frames])
         twist = torch.cat((self.motion.root_lin_vel_w[frames], self.motion.root_ang_vel_w[frames]), dim=-1)
@@ -216,15 +238,12 @@ class MotionCommand(MimicMotionCommand):
         self.body_pos_relative_w[env_ids] = reference_pos[env_ids]
         self.body_quat_relative_w[env_ids] = reference_quat[env_ids]
 
-    def _sample_root_delta(self, ranges: dict[str, tuple[float, float]], count: int) -> torch.Tensor:
-        axes = ("x", "y", "z", "roll", "pitch", "yaw")
-        bounds = torch.tensor([ranges.get(axis, (0.0, 0.0)) for axis in axes], device=self.device)
-        return sample_uniform(bounds[:, 0], bounds[:, 1], (count, 6), self.device)
-
     def _update_command(self) -> None:
         # Same-step reset runs before the command manager. Keep the sampled frame for those rows.
-        next_frames = self.time_steps + (self._env.episode_length_buf > 0)
-        self.time_steps.copy_(torch.minimum(next_frames, self.motion.clip_end(self.time_steps) - 1))
+        self.time_steps += (self._env.episode_length_buf > 0).to(self.time_steps.dtype)
+        wrap_ids = torch.where(self.time_steps >= self.motion.time_step_total)[0]
+        if wrap_ids.numel() > 0:
+            self._resample_command(wrap_ids)
         self.body_pos_relative_w, self.body_quat_relative_w = self.aligned_body_poses()
         if self.cfg.sampling_mode == "adaptive":
             self.bin_failed_count.lerp_(self._current_bin_failed, self.cfg.adaptive_alpha)

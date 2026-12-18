@@ -75,8 +75,8 @@ def build_actor(
     motion_goal_dim = world_model.num_goals - 3 * num_goal_frames
     if motion_goal_dim != num_goal_frames * (2 * num_actions + 6):
         raise ValueError("goal observation does not match the configured joint-motion window")
-    if any(cfg.slot_mix.get(name, 0.0) <= 0.0 for name in ("motion", "velocity")):
-        raise ValueError("motion and velocity slot fractions must both be positive")
+    if cfg.slot_mix.get("motion", 0.0) <= 0.0:
+        raise ValueError("motion slot fraction must be positive")
     return MultiEncoderAE(
         obs_dim=world_model.proprio_dim,
         action_dim=num_actions,
@@ -198,9 +198,11 @@ class SuperMimicRunner(BaseRunner[SuperMimicRunnerCfg]):
         cfg = self.cfg
         self.num_goal_frames, self.goal_frame_stride = self.adapter.motion_goal_window()
         self.actor = build_actor(cfg, self._wm, self.num_goal_frames, self.adapter.device)
+        self.active_task_specs = [task for task in self.actor.task_specs if cfg.slot_mix.get(task.name, 0.0) > 0.0]
+        self.active_task_names = [task.name for task in self.active_task_specs]
         for batch_name, batch_size in (("simulator", self.adapter.num_envs), ("policy", cfg.policy.batch_size)):
             for task_name, (start, stop) in zip(self.actor.task_names, self.actor.slot_ranges(batch_size), strict=True):
-                if start == stop:
+                if start == stop and cfg.slot_mix.get(task_name, 0.0) > 0.0:
                     raise ValueError(
                         f"slot_mix={cfg.slot_mix} assigns no slots to {task_name!r} "
                         f"in the {batch_name} batch of size {batch_size}"
@@ -219,7 +221,7 @@ class SuperMimicRunner(BaseRunner[SuperMimicRunnerCfg]):
             anchor_ori_threshold=thresholds.anchor_ori.params["threshold"],
             num_goal_frames=self.num_goal_frames,
             goal_frame_stride=self.goal_frame_stride,
-            task_specs=self.actor.task_specs,
+            task_specs=self.active_task_specs,
             velocity_task=cfg.velocity,
             history_length=self.actor.history_length,
         )
@@ -248,21 +250,16 @@ class SuperMimicRunner(BaseRunner[SuperMimicRunnerCfg]):
         sim_ctx: torch.Tensor,
     ) -> TensorDict:
         actor_goal = extract_actor_goal(full_goal, self.num_goal_frames)
-        root_quat_xyzw = self.representation.extract_aux_state(state)[:, 3:7]
         critic_observation = torch.cat((self.representation.represent(state), full_goal, sim_ctx), dim=-1)
-        return build_actor_obs_td(
-            {
-                "motion": actor_goal,
-                "velocity": velocity_goal_from_motion(
-                    self.adapter.motion_command.motion,
-                    motion_times,
-                    root_quat_xyzw,
-                    self.cfg.velocity,
-                ),
-            },
-            self._sim_history,
-            critic_observation,
-        )
+        goals = {"motion": actor_goal}
+        if "velocity" in self.active_task_names:
+            goals["velocity"] = velocity_goal_from_motion(
+                self.adapter.motion_command.motion,
+                motion_times,
+                self.representation.extract_aux_state(state)[:, 3:7],
+                self.cfg.velocity,
+            )
+        return build_actor_obs_td(goals, self._sim_history, critic_observation)
 
     def _configure_reset_sampling(self) -> ReturnSampler | None:
         expected = "external" if self.cfg.sampling_mode == "return" else self.cfg.sampling_mode

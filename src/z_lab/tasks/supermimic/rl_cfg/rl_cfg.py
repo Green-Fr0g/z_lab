@@ -100,7 +100,7 @@ class SuperMimicRunnerCfg:
     critic_hidden_dims: tuple[int, ...] = (256, 128)
     latent_dim: int = 32
     latent_bc_weight: float = 0.1
-    slot_mix: dict[str, float] = {"motion": 0.5, "velocity": 0.5}
+    slot_mix: dict[str, float] = {"motion": 1.0, "velocity": 0.0}
     world_model: SuperMimicWorldModelCfg = SuperMimicWorldModelCfg()
     policy: SuperMimicPolicyCfg = SuperMimicPolicyCfg()
     velocity: SuperMimicVelocityCfg = SuperMimicVelocityCfg()

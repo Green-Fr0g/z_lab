@@ -22,6 +22,7 @@ from supermimic.utils.math import (
     rodrigues_apply,
     rodrigues_precompute,
     rot6d_to_matrix,
+    small_matmul,
 )
 from supermimic.utils.tracking_reward import tracking_reward
 
@@ -687,11 +688,11 @@ class MaxCoordRepresentation(StateRepresentation):
         root_mat = quat_to_matrix(aux_state[..., 3:7]).unsqueeze(-3)
 
         def rotate(vectors: torch.Tensor) -> torch.Tensor:
-            return torch.matmul(root_mat, vectors.unsqueeze(-1)).squeeze(-1)
+            return small_matmul(root_mat, vectors.unsqueeze(-1))[..., 0]
 
         return (
             root_pos.unsqueeze(-2) + rotate(local_pos),
-            torch.matmul(root_mat, rot6d_to_matrix(local_rot6d)),
+            small_matmul(root_mat, rot6d_to_matrix(local_rot6d)),
             rotate(local_lin_vel),
             rotate(local_ang_vel),
         )

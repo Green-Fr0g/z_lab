@@ -177,9 +177,9 @@ class WorldModelEnv(WorldModelRollout, ABC):
     def _on_reset(self, batch: TensorDict) -> None:
         self.motion_times = batch["motion_time"].to(torch.long)
         self._update_goal()
-        self._latest_sensor = self._synth_sensor()
         if self.history_length > 1:
             self._past_sensors = self._warmstart_past_sensors(batch["sensor_window"], batch["pad_mask"])
+        self._latest_sensor = self._synth_sensor()
 
     def _compute_commands(self) -> None:
         clip_end = self.motion.clip_end(self.motion_times)
@@ -209,12 +209,11 @@ class WorldModelEnv(WorldModelRollout, ABC):
         return batch
 
     def _warmstart_past_sensors(self, sensor_window: torch.Tensor, pad_mask: torch.Tensor) -> torch.Tensor:
-        past = sensor_window[:, :-1].detach()
-        past = self.representation.add_proprio_noise(past)
-        history = torch.cat((past, self._latest_sensor.unsqueeze(1)), dim=1)
-        first_real = (~pad_mask).int().argmax(dim=1)
-        oldest = history[torch.arange(history.shape[0], device=history.device), first_real]
-        return torch.where(pad_mask[:, :-1, None], oldest[:, None], past)
+        noisy = self.representation.add_proprio_noise(sensor_window[:, :-1].detach())
+        pad = pad_mask[:, :-1]
+        first_real = (~pad).int().argmax(dim=1)
+        oldest = noisy[torch.arange(noisy.shape[0], device=noisy.device), first_real]
+        return torch.where(pad.unsqueeze(-1), oldest.unsqueeze(1), noisy)
 
     def _unpack_initial_states(self, batch: TensorDict) -> tuple[torch.Tensor, torch.Tensor]:
         state = batch["state"]

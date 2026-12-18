@@ -70,8 +70,8 @@ def main() -> None:
     if args.replay_ratio is not None:
         agent_cfg.replay_ratio = args.replay_ratio
     if args.motion_rate is not None:
-        if not 0.0 < args.motion_rate < 1.0:
-            parser.error("--motion_rate must be between 0 and 1 (exclusive)")
+        if not 0.0 < args.motion_rate <= 1.0:
+            parser.error("--motion_rate must be in (0, 1]")
         agent_cfg.slot_mix = {"motion": args.motion_rate, "velocity": 1.0 - args.motion_rate}
     if agent_cfg.sampling_mode not in ("return", "uniform", "start", "adaptive"):
         parser.error("sampling_mode must be 'return', 'uniform', 'start', or 'adaptive'")
