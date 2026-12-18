@@ -9,6 +9,7 @@
 | Velocity | 跟踪机身速度指令 | `ZLab-Velocity-Unitree-G1` |
 | AMP | 用参考动作约束行走风格 | `ZLab-AMP-Unitree-G1` |
 | Mimic | 跟踪全身参考动作 | `ZLab-Mimic-Unitree-G1` |
+| SuperAMP | 结合 AMP 的速度跟踪策略训练 | `ZLab-SuperAMP-GenCoord-G1-23DOF` |
 | SuperMimic | 联合训练可微世界模型和多编码器策略 | `ZLab-SuperMimic-GenCoord-G1` |
 
 运行 `./z_lab.sh -l --show_presets` 查看完整任务 ID 和物理后端预设。
@@ -77,6 +78,20 @@ uv run --extra supermimic --extra viser python scripts/supermimic/play.py --task
 训练会保存 `model_<iteration>.pt` 和 `world_model.pt`。用 `--checkpoint` 加载完整检查点并继续训练，或用 `--world-model-checkpoint` 初始化世界模型并从第 0 轮训练新策略。两种参数均接受文件路径或 `latest`，每次训练选择其中一种。
 
 播放默认使用 Motion encoder，播放当前参考片段，并显示蓝色参考动作影子和橙色单步世界模型预测。使用 `--task-encoder velocity` 可切换到速度控制，使用 `--velocity-command 0.3 0 0` 可指定固定的前向速度、侧向速度和偏航角速度。两种模式均可用 `--num-steps` 限制播放步数。
+
+### SuperAMP
+
+SuperAMP 提供 G1 23 自由度的 GenCoord 和 MaxCoord 速度跟踪任务。使用 `--extra superamp` 安装训练算法依赖，通过独立脚本训练和播放：
+
+```bash
+# 训练策略
+uv run --extra superamp python scripts/super_amp/train.py --task ZLab-SuperAMP-GenCoord-G1-23DOF --viz none
+
+# 播放最近的检查点
+uv run --extra superamp python scripts/super_amp/play.py --task ZLab-SuperAMP-GenCoord-G1-23DOF --checkpoint latest --viz none
+```
+
+MaxCoord 任务 ID 为 `ZLab-SuperAMP-MaxCoord-G1-23DOF`。训练和播放脚本还支持通过 `--checkpoint` 指定检查点，以及用 `--num_envs` 调整环境数量。
 
 ### 多 GPU、基准测试和日志
 
@@ -152,11 +167,15 @@ uv run --extra importers python scripts/convert_to_usd.py \
 
 ## 致谢
 
-感谢以下开源项目的作者、维护者和贡献者。`z_lab` 的仿真环境、训练算法和可视化得益于他们的工作。
+感谢以下开源项目：
 
-- Isaac Lab 提供了任务配置、仿真接口和强化学习工作流。 [Isaac Lab 仓库](https://github.com/isaac-sim/IsaacLab)
-- SuperMimic 提供了可微世界模型和多编码器策略的训练框架。本项目将其从 mjlab 迁移到了 Isaac Lab。 [SuperMimic 仓库](https://github.com/HybridRobotics/supermimic) · [mjlab 仓库](https://github.com/mujocolab/mjlab)
-- RSL-RL 提供了策略训练框架。 [RSL-RL 仓库](https://github.com/leggedrobotics/rsl_rl)
-- 感谢 unitree_rl_lab、unitree_rl_mjlab 和 robot_lab 开源了机器人运动控制任务和训练实现。 [unitree_rl_lab 仓库](https://github.com/unitreerobotics/unitree_rl_lab) · [unitree_rl_mjlab 仓库](https://github.com/unitreerobotics/unitree_rl_mjlab) · [robot_lab 仓库](https://github.com/fan-ziqi/robot_lab)
-- AMP_mjlab 为本项目的 AMP 观测、奖励和训练配置提供了参考。 [AMP_mjlab 仓库](https://github.com/ccrpRepo/AMP_mjlab)
-- Newton 提供了物理仿真后端，Viser 提供了浏览器中的策略回放可视化。 [Newton 仓库](https://github.com/newton-physics/newton) · [Viser 仓库](https://github.com/viser-project/viser)
+- [Isaac Lab](https://github.com/isaac-sim/IsaacLab)
+- [SuperMimic](https://github.com/HybridRobotics/supermimic)
+- [mjlab](https://github.com/mujocolab/mjlab)
+- [RSL-RL](https://github.com/leggedrobotics/rsl_rl)
+- [unitree_rl_lab](https://github.com/unitreerobotics/unitree_rl_lab)
+- [unitree_rl_mjlab](https://github.com/unitreerobotics/unitree_rl_mjlab)
+- [robot_lab](https://github.com/fan-ziqi/robot_lab)
+- [AMP_mjlab](https://github.com/ccrpRepo/AMP_mjlab)
+- [Newton](https://github.com/newton-physics/newton)
+- [Viser](https://github.com/viser-project/viser)
