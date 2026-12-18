@@ -7,6 +7,20 @@ from isaaclab.utils import configclass
 
 
 @configclass
+class SuperAmpFeatureCfg:
+    """Select joints and links converted into AMP discriminator features."""
+
+    joints_names: list[str] | None = None
+    """Ordered policy joint names included as position/velocity features; None omits joints."""
+
+    anchor_name: str | None = None
+    """Tracked body defining the anchor frame for body features."""
+
+    body_names: list[str] | None = None
+    """Ordered tracked body names included as body features; None omits bodies."""
+
+
+@configclass
 class SuperAmpWorldModelCfg:
     """Replay sequence sampling and supervised dynamics optimization."""
 
@@ -62,6 +76,7 @@ class SuperAmpDiscriminatorCfg:
     task_coef: float = 0.75
     num_frames: int = 2
     frame_stride: int = 1
+    max_grad_norm: float = 1.0
 
 
 @configclass
@@ -92,6 +107,7 @@ class SuperAmpRunnerCfg:
     replay_ratio: float = 16.0
     history_length: int = 1
     action_noise: float = 0.1
+    amp_exclude_motion_names: tuple[str, ...] = ()
     dynamics_hidden_dims: tuple[int, ...] = (2048, 2048, 2048)
     actor_hidden_dims: tuple[int, ...] = (2048, 1024, 512, 256)
     critic_hidden_dims: tuple[int, ...] = (256, 128)
@@ -99,3 +115,4 @@ class SuperAmpRunnerCfg:
     policy: SuperAmpPolicyCfg = SuperAmpPolicyCfg()
     proprio_noise: SuperAmpProprioNoiseCfg = SuperAmpProprioNoiseCfg()
     discriminator: SuperAmpDiscriminatorCfg = SuperAmpDiscriminatorCfg()
+    feature: SuperAmpFeatureCfg = SuperAmpFeatureCfg()

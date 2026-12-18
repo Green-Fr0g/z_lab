@@ -53,33 +53,26 @@ class CommandsCfg:
 
 @configclass
 class EventsCfg(SuperMimicEventsCfg):
-    """Randomize dynamics at startup and initialize each episode from an expert frame."""
+    """Startup randomization, expert resets with recovery clips, and delayed termination."""
 
-    reset_from_expert = EventTerm(
-        func=mdp.ResetFromExpertMotion,
-        mode="reset",
+    init_motion_loader = EventTerm(
+        func=mdp.init_motion_loader,
+        mode="startup",
         params={
-            "asset_cfg": SceneEntityCfg("robot"),
-            "motion_file": MISSING,
-            "root_name": MISSING,
-            "exclude_motion_names": (),
+            "delay_reset_env_ratio": 0.4,
+            "max_delay_steps": 250,
         },
     )
-    # push_robot = EventTerm(
-    #     func=mdp.push_by_setting_velocity,
-    #     mode="interval",
-    #     interval_range_s=(1.0, 3.0),
-    #     params={
-    #         "velocity_range": {
-    #             "x": (-1.0, 1.0),
-    #             "y": (-0.5, 0.5),
-    #             "z": (-0.4, 0.4),
-    #             "roll": (-0.52, 0.52),
-    #             "pitch": (-0.52, 0.52),
-    #             "yaw": (-0.78, 0.78),
-    #         }
-    #     },
-    # )
+    reset_from_motion = EventTerm(
+        func=mdp.reset_from_motion_data,
+        mode="reset",
+        params={
+            "motion_dir": "",
+            "root_name": "",
+            "asset_cfg": SceneEntityCfg("robot", joint_names=".*", preserve_order=True),
+            "recovery_motion_names": (),
+        },
+    )
 
 
 @configclass
@@ -153,24 +146,58 @@ class ObservationsCfg:
 
 @configclass
 class RewardsCfg:
-    """Velocity tracking and regularization terms available to the world model."""
+    """Velocity tracking, recovery, and regularization terms matched by the world model."""
 
+    is_terminated = RewTerm(func=mdp.is_terminated, weight=0.0)
     track_lin_vel_xy = RewTerm(
-        func=mdp.track_anchor_lin_vel_xy,
+        func=mdp.track_anchor_linear_velocity,
         weight=0.0,
-        params={"std": 1.0, "command_name": "base_velocity", "anchor_cfg": SceneEntityCfg("robot")},
+        params={
+            "std": 1.0,
+            "command_name": "base_velocity",
+            "anchor_cfg": SceneEntityCfg("robot"),
+            "mask_delay": True,
+        },
     )
     track_ang_vel_z = RewTerm(
         func=mdp.track_anchor_angular_velocity,
         weight=0.0,
-        params={"std": 1.0, "command_name": "base_velocity", "anchor_cfg": SceneEntityCfg("robot")},
+        params={
+            "std": 1.0,
+            "command_name": "base_velocity",
+            "anchor_cfg": SceneEntityCfg("robot"),
+            "mask_delay": True,
+        },
+    )
+    track_shoulder_height = RewTerm(
+        func=mdp.track_shoulder_height,
+        weight=0.0,
+        params={
+            "asset_cfg": SceneEntityCfg("robot"),
+            "target_height": MISSING,
+            "std": 0.3,
+            "mask_delay": True,
+            "delay_env_rew_ratio": 2.5,
+        },
+    )
+    root_xy_movement = RewTerm(
+        func=mdp.RootXYMovementBeforeStand,
+        weight=0.0,
+        params={
+            "asset_cfg": SceneEntityCfg("robot"),
+            "stand_threshold": 0.1,
+        },
     )
     body_ang_vel_xy_l2 = RewTerm(
         func=mdp.body_ang_vel_xy_l2,
         weight=0.0,
-        params={"std": 1.0, "body_cfg": SceneEntityCfg("robot")},
+        params={"std": 3.14, "body_cfg": SceneEntityCfg("robot"), "mask_delay": True},
     )
-    joint_acc_l2 = RewTerm(func=mdp.joint_acc_l2, weight=0.0)
+    joint_acc_l2 = RewTerm(
+        func=mdp.ControlStepJointAccL2,
+        weight=0.0,
+        params={"asset_cfg": SceneEntityCfg("robot", joint_names=[".*"], preserve_order=True)},
+    )
     action_rate_l2 = RewTerm(func=mdp.action_rate_l2, weight=0.0)
     joint_pos_limits = RewTerm(
         func=mdp.joint_pos_limits,
@@ -181,15 +208,16 @@ class RewardsCfg:
 
 @configclass
 class TerminationsCfg:
-    """End an episode at the time limit or when the root tilts too far."""
+    """End an episode at the time limit, bad tilt, or low base height."""
 
     time_out = DoneTerm(func=mdp.time_out, time_out=True)
     bad_orientation = DoneTerm(func=mdp.bad_orientation, params={"limit_angle": math.radians(70.0)})
+    bad_base_height = DoneTerm(func=mdp.root_height_below_minimum, params={"minimum_height": 0.5})
 
 
 @configclass
 class CurriculumCfg:
-    """Expand linear and angular velocity commands as their tracking improves."""
+    """Expand velocity commands as tracking improves."""
 
     velocity_levels = CurrTerm(func=mdp.velocity_levels)
 
@@ -199,7 +227,9 @@ class SuperAmpGenCoordEnvCfg(ManagerBasedRLEnvCfg):
     """AMP locomotion with a generalized-coordinate world-model state.
 
     Robot configurations bind the asset, ordered joints and links, expert motions,
-    and reward weights as in the corresponding AMP environment.
+    and reward weights as in the corresponding AMP environment. Contact-sensor AMP
+    rewards (foot slip and self collisions) are omitted because contact data is not
+    part of the world-model state or differentiable rollout reward.
     """
 
     scene: SceneCfg = SceneCfg(num_envs=4096, env_spacing=2.5)
@@ -221,10 +251,12 @@ class SuperAmpGenCoordEnvCfg(ManagerBasedRLEnvCfg):
         self.sim.physics_material = self.scene.terrain.physics_material
 
     def play_mode(self) -> None:
-        """Sample playback commands over the final curriculum ranges."""
+        """Evaluate unassisted recovery over the final curriculum ranges."""
         super().play_mode()
         self.scene.num_envs = 20
         self.curriculum.velocity_levels = None
+
+        self.events.init_motion_loader.params["delay_reset_env_ratio"] = 1.0
 
         base_velocity = self.commands.base_velocity
         play_ranges = base_velocity.limit_ranges.copy()

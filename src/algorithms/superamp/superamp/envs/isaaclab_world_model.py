@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
-
-import torch
+from typing import TYPE_CHECKING, Any
 
 from superamp.amp import AMPFeatures
 from superamp.kinematics import AnalyticIK, ForwardKinematics
@@ -29,7 +27,10 @@ class WorldModel:
 
 
 def build_world_model_from_state(
-    adapter: IsaacLabSuperAmpAdapter, representation_name: str, hidden_dims: tuple[int, ...]
+    adapter: IsaacLabSuperAmpAdapter,
+    representation_name: str,
+    hidden_dims: tuple[int, ...],
+    feature: Any,
 ) -> WorldModel:
     """Build the world model from an initialized task without resetting it."""
     env = adapter.env
@@ -61,10 +62,12 @@ def build_world_model_from_state(
     dynamics = Dynamics(representation, num_joints, sim_context_dim, action_scale, action_offset, hidden_dims).to(
         adapter.device
     )
-    body_names = list(robot_model.body_names)
-    amp_names = list(env.cfg.amp_body_names)
-    body_indices = torch.tensor([body_names.index(name) for name in amp_names], device=adapter.device)
-    amp_features = AMPFeatures(representation, body_names.index(env.cfg.anchor_link_name), body_indices)
+    amp_features = AMPFeatures(
+        representation,
+        feature,
+        list(adapter.action_term._joint_names),
+        list(robot_model.body_names),
+    )
     return WorldModel(
         representation, dynamics, observations["goal"].shape[-1], proprio_dim, sim_context_dim, amp_features
     )

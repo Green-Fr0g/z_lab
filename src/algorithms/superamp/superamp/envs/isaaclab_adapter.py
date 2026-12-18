@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import torch
 
@@ -14,6 +14,15 @@ if TYPE_CHECKING:
     from isaaclab.envs import ManagerBasedRLEnv
 
 _EXP_REWARD_NAMES = ("track_lin_vel_xy", "track_ang_vel_z", "body_ang_vel_xy_l2")
+_TASK_REWARD_NAMES = (
+    "is_terminated",
+    *_EXP_REWARD_NAMES,
+    "track_shoulder_height",
+    "root_xy_movement",
+    "joint_acc_l2",
+    "action_rate_l2",
+    "joint_pos_limits",
+)
 
 
 class IsaacLabSuperAmpAdapter:
@@ -152,33 +161,99 @@ class IsaacLabSuperAmpAdapter:
         return self.robot.data.soft_joint_pos_limits.torch[0, self.joint_ids].clone()
 
     def reward_weights(self) -> dict[str, float]:
-        """Return task-configured tracking and regularization weights."""
+        """Return all task reward weights used by the world-model reward."""
         manager = self.env.reward_manager
-        names = (*_EXP_REWARD_NAMES, "joint_acc_l2", "action_rate_l2", "joint_pos_limits")
-        return {name: float(manager.get_term_cfg(name).weight) for name in names}
+        return {name: float(manager.get_term_cfg(name).weight) for name in _TASK_REWARD_NAMES}
 
     def reward_params(self) -> dict[str, dict]:
-        """Resolve task reward parameters in world-model body order."""
+        """Resolve task reward parameters in world-model joint and body order."""
         manager = self.env.reward_manager
-        params = {name: {"std": float(manager.get_term_cfg(name).params["std"])} for name in _EXP_REWARD_NAMES}
+        params: dict[str, dict] = {}
+        for name in _EXP_REWARD_NAMES:
+            cfg = manager.get_term_cfg(name)
+            params[name] = {
+                "std": float(cfg.params["std"]),
+                "mask_delay": bool(cfg.params.get("mask_delay", False)),
+                "delay_env_rew_ratio": float(cfg.params.get("delay_env_rew_ratio", 1.0)),
+            }
+        for name in ("track_lin_vel_xy", "track_ang_vel_z"):
+            cfg = manager.get_term_cfg(name)
+            params[name]["anchor_index"] = self._tracked_body_index(cfg.params["anchor_cfg"])
         body_cfg = manager.get_term_cfg("body_ang_vel_xy_l2").params["body_cfg"]
-        body_name = self.robot.body_names[body_cfg.body_ids[0]]
-        params["body_ang_vel_xy_l2"]["body_index"] = self.env.cfg.full_state_body_names.index(body_name)
+        params["body_ang_vel_xy_l2"]["body_index"] = self._tracked_body_index(body_cfg)
+
+        shoulder_cfg = manager.get_term_cfg("track_shoulder_height")
+        shoulder_asset_cfg = shoulder_cfg.params["asset_cfg"]
+        shoulder_indices = [
+            self._tracked_body_index_from_id(body_id, "track_shoulder_height")
+            for body_id in self._body_ids(shoulder_asset_cfg)
+        ]
+        params["track_shoulder_height"] = {
+            "std": float(shoulder_cfg.params["std"]),
+            "target_height": float(shoulder_cfg.params["target_height"]),
+            "shoulder_indices": shoulder_indices,
+            "mask_delay": bool(shoulder_cfg.params.get("mask_delay", False)),
+            "delay_env_rew_ratio": float(shoulder_cfg.params.get("delay_env_rew_ratio", 1.0)),
+        }
+        root_term = manager.get_term_cfg("root_xy_movement")
+        root_height = self.robot.data.default_root_pose.torch[:, 2] - self.env.scene.env_origins[:, 2]
+        params["root_xy_movement"] = {
+            "stand_threshold": float(root_term.params["stand_threshold"]),
+            "target_root_height": float(root_height.mean().item()),
+        }
         return params
 
-    def expert_transitions(self, *, num_frames: int = 2, frame_stride: int = 1) -> ExpertTransitions:
-        """Load discriminator examples using the task's expert paths and AMP link order."""
-        reset = self.env.cfg.events.reset_from_expert.params
+    def base_height_limit(self) -> float | None:
+        """Return the configured bad-base-height termination threshold, if enabled."""
+        term = getattr(self.env.cfg.terminations, "bad_base_height", None)
+        if term is None:
+            return None
+        return float(term.params["minimum_height"])
+
+    def expert_transitions(
+        self,
+        feature: Any,
+        *,
+        num_frames: int = 2,
+        frame_stride: int = 1,
+        exclude_motion_names: tuple[str, ...] = (),
+    ) -> ExpertTransitions:
+        """Load discriminator examples using the task's expert motion directory and feature config."""
+        event = getattr(self.env.cfg.events, "reset_from_motion", None)
+        if event is None:
+            raise ValueError("SuperAMP expert transitions require the reset_from_motion event")
+        motion_dir = event.params["motion_dir"]
+        if not motion_dir:
+            raise ValueError("SuperAMP reset_from_motion motion_dir is not configured")
         return ExpertTransitions(
-            reset["motion_file"],
-            self.env.cfg.amp_body_names,
-            self.env.cfg.anchor_link_name,
+            motion_dir,
+            feature,
             control_dt=self.env.step_dt,
             num_frames=num_frames,
             frame_stride=frame_stride,
             device=self.device,
-            exclude_motion_names=reset["exclude_motion_names"],
+            exclude_motion_names=exclude_motion_names,
         )
+
+    def _body_ids(self, asset_cfg: Any) -> list[int]:
+        body_ids = asset_cfg.body_ids
+        if isinstance(body_ids, slice):
+            return list(range(len(self.robot.body_names)))[body_ids]
+        if isinstance(body_ids, torch.Tensor):
+            return body_ids.tolist()
+        return list(body_ids)
+
+    def _tracked_body_index(self, asset_cfg: Any) -> int:
+        return self._tracked_body_index_from_id(self._body_ids(asset_cfg)[0], str(asset_cfg))
+
+    def _tracked_body_index_from_id(self, body_id: int, term_name: str) -> int:
+        body_name = self.robot.body_names[body_id]
+        try:
+            return list(self.env.cfg.full_state_body_names).index(body_name)
+        except ValueError as error:
+            raise ValueError(
+                f"Reward {term_name!r} references link {body_name!r} missing from full_state_body_names"
+            ) from error
 
     def step(
         self, actions: torch.Tensor

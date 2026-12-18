@@ -5,23 +5,23 @@ from __future__ import annotations
 import math
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import torch
 
 from isaaclab.utils.math import matrix_from_quat
 
-from ..amp import body_amp_features
+from ..amp import body_amp_features, feature_field
 
 
 class ExpertTransitions:
-    """Precompute ordered AMP features from control-rate link-origin NPZ clips."""
+    """Precompute configurable AMP features from control-rate motion NPZ clips."""
 
     def __init__(
         self,
         motion_path: str | Path,
-        body_names: Sequence[str],
-        anchor_name: str,
+        feature: Any,
         *,
         control_dt: float,
         num_frames: int = 2,
@@ -29,10 +29,23 @@ class ExpertTransitions:
         device: str | torch.device = "cpu",
         exclude_motion_names: Sequence[str] = (),
     ) -> None:
-        if not body_names or len(set(body_names)) != len(body_names):
-            raise ValueError("AMP body names must be nonempty and unique")
-        if not math.isfinite(control_dt) or control_dt <= 0:
+        if control_dt <= 0 or not math.isfinite(control_dt):
             raise ValueError("control_dt must be finite and positive")
+        joints_names = feature_field(feature, "joints_names")
+        selected_bodies = feature_field(feature, "body_names")
+        anchor_name = feature_field(feature, "anchor_name")
+        self.joints_names: list[str] | None = list(joints_names) if joints_names else None
+        self.body_names: list[str] | None = list(selected_bodies) if selected_bodies else None
+        self.anchor_name: str | None = anchor_name
+        if self.joints_names is None and self.body_names is None:
+            raise ValueError("AMP feature requires joints_names or body_names")
+        if self.joints_names is not None and len(set(self.joints_names)) != len(self.joints_names):
+            raise ValueError("AMP feature joint names must be unique")
+        if self.body_names is not None:
+            if self.anchor_name is None:
+                raise ValueError("AMP feature requires anchor_name when body_names is provided")
+            if len(set(self.body_names)) != len(self.body_names):
+                raise ValueError("AMP feature body names must be unique")
         path = Path(motion_path)
         if not path.exists():
             raise FileNotFoundError(path)
@@ -42,12 +55,15 @@ class ExpertTransitions:
         self.num_frames = num_frames
         self.frame_stride = frame_stride
         self.window_length = _window_length(num_frames, frame_stride)
+        joint_dim = 0 if self.joints_names is None else 2 * len(self.joints_names)
+        body_dim = 0 if self.body_names is None else 15 * len(self.body_names)
+        self.observation_dim = joint_dim + body_dim
         self.motion_names: list[str] = []
         clips = []
         for clip_path in paths:
             if clip_path.stem in excluded:
                 continue
-            clip = self._load_clip(clip_path, body_names, anchor_name, control_dt)
+            clip = self._load_clip(clip_path, control_dt)
             if len(clip) >= self.window_length:
                 clips.append(clip)
                 self.motion_names.append(clip_path.stem)
@@ -59,7 +75,8 @@ class ExpertTransitions:
         self._start_counts = lengths - self.window_length + 1
         self._frame_offsets = torch.arange(num_frames, device=self.device) * frame_stride
         self._features = torch.cat(clips)
-        self.observation_dim = self._features.shape[-1]
+        if self._features.shape[-1] != self.observation_dim:
+            raise ValueError("Expert AMP features do not match the configured feature width")
 
     def sample(self, batch_size: int) -> torch.Tensor:
         """Sample windows of shape (batch_size, num_frames, observation_dim) within clips."""
@@ -70,35 +87,51 @@ class ExpertTransitions:
         indices = self._starts[clips] + offsets
         return self._features[indices[:, None] + self._frame_offsets]
 
-    def _load_clip(self, path: Path, body_names: Sequence[str], anchor_name: str, control_dt: float) -> torch.Tensor:
+    def _load_clip(self, path: Path, control_dt: float) -> torch.Tensor:
         with np.load(path, allow_pickle=False) as motion:
             fps = float(motion["fps"].item())
             if not math.isclose(fps * control_dt, 1.0, rel_tol=1.0e-6):
                 raise ValueError(f"{path}: expert FPS {fps:g} does not match control FPS {1 / control_dt:g}")
             names = motion["body_names"].tolist()
-            try:
-                body_ids = [names.index(name) for name in body_names]
-                anchor_id = names.index(anchor_name)
-            except ValueError as error:
-                raise ValueError(f"{path}: {error}") from error
-
-            positions = torch.as_tensor(motion["body_positions"], dtype=torch.float32, device=self.device)
-            quaternions = torch.as_tensor(motion["body_rotations"], dtype=torch.float32, device=self.device)
-            linear = torch.as_tensor(
-                motion["body_linear_velocities"][:, body_ids], dtype=torch.float32, device=self.device
-            )
-            angular = torch.as_tensor(
-                motion["body_angular_velocities"][:, body_ids], dtype=torch.float32, device=self.device
-            )
-
-        return body_amp_features(
-            positions[:, anchor_id],
-            matrix_from_quat(quaternions[:, anchor_id]),
-            positions[:, body_ids],
-            matrix_from_quat(quaternions[:, body_ids]),
-            linear,
-            angular,
-        )
+            dof_names = motion["dof_names"].tolist()
+            parts: list[torch.Tensor] = []
+            if self.joints_names is not None:
+                try:
+                    joint_ids = [dof_names.index(name) for name in self.joints_names]
+                except ValueError as error:
+                    raise ValueError(f"{path}: {error}") from error
+                joint_ids_t = torch.tensor(joint_ids, dtype=torch.long, device=self.device)
+                joint_pos = torch.as_tensor(motion["dof_positions"], dtype=torch.float32, device=self.device)
+                joint_vel = torch.as_tensor(motion["dof_velocities"], dtype=torch.float32, device=self.device)
+                parts.append(joint_pos.index_select(1, joint_ids_t))
+                parts.append(joint_vel.index_select(1, joint_ids_t))
+            if self.body_names is not None:
+                assert self.anchor_name is not None
+                try:
+                    body_ids = [names.index(name) for name in self.body_names]
+                    anchor_id = names.index(self.anchor_name)
+                except ValueError as error:
+                    raise ValueError(f"{path}: {error}") from error
+                body_ids_t = torch.tensor(body_ids, dtype=torch.long, device=self.device)
+                positions = torch.as_tensor(motion["body_positions"], dtype=torch.float32, device=self.device)
+                quaternions = torch.as_tensor(motion["body_rotations"], dtype=torch.float32, device=self.device)
+                linear = torch.as_tensor(
+                    motion["body_linear_velocities"], dtype=torch.float32, device=self.device
+                ).index_select(1, body_ids_t)
+                angular = torch.as_tensor(
+                    motion["body_angular_velocities"], dtype=torch.float32, device=self.device
+                ).index_select(1, body_ids_t)
+                parts.append(
+                    body_amp_features(
+                        positions[:, anchor_id],
+                        matrix_from_quat(quaternions[:, anchor_id]),
+                        positions.index_select(1, body_ids_t),
+                        matrix_from_quat(quaternions.index_select(1, body_ids_t)),
+                        linear,
+                        angular,
+                    )
+                )
+        return torch.cat(parts, dim=-1)
 
 
 class AMPReplayBuffer:

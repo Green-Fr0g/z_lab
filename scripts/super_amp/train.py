@@ -8,6 +8,7 @@ from datetime import datetime
 import gymnasium as gym
 import torch
 from cli_args import add_common_args, checkpoint_path, parse_task_configs
+from superamp.amp import AMPFeatureCfg
 from superamp.learners import (
     ActorCriticPolicyLearnerCfg,
     BpttPolicyLearnerCfg,
@@ -43,6 +44,12 @@ def build_runner_cfg(agent_cfg: AgentCfg) -> SuperAmpRunnerCfg:
     values["policy"] = policy_class(**policy)
     values["world_model"] = WorldModelLearnerCfg(**values["world_model"])
     values["discriminator"] = DiscriminatorLearnerCfg(**values["discriminator"])
+    feature = values.pop("feature")
+    values["feature"] = AMPFeatureCfg(
+        joints_names=feature.get("joints_names"),
+        anchor_name=feature.get("anchor_name"),
+        body_names=feature.get("body_names"),
+    )
     return SuperAmpRunnerCfg(**values)
 
 

@@ -92,7 +92,12 @@ def _metadata_scalar(value: Any) -> str:
 
 
 def export_actor(
-    actor: VelocityActor, adapter: IsaacLabSuperAmpAdapter, path: Path, run_name: str, history_length: int
+    actor: VelocityActor,
+    adapter: IsaacLabSuperAmpAdapter,
+    path: Path,
+    run_name: str,
+    history_length: int,
+    feature: Any = None,
 ) -> list[Path]:
     """Write the velocity policy and its deployment metadata in both formats."""
     manager = adapter.env.observation_manager
@@ -101,12 +106,25 @@ def export_actor(
     sample = torch.zeros(1, policy.history_size + adapter.observation_dims["goal"])
     scale, offset = adapter.action_scale_offset()
     ranges = adapter.env.cfg.commands.base_velocity.ranges
+    if feature is None:
+        body_names = list(adapter.env.cfg.amp_body_names)
+        anchor_name = adapter.env.cfg.anchor_link_name
+        joints_names = None
+    elif isinstance(feature, dict):
+        body_names = list(feature.get("body_names") or [])
+        anchor_name = feature.get("anchor_name")
+        joints_names = feature.get("joints_names")
+    else:
+        body_names = list(getattr(feature, "body_names", None) or [])
+        anchor_name = getattr(feature, "anchor_name", None)
+        joints_names = getattr(feature, "joints_names", None)
     metadata = {
         "run_name": run_name,
         "task": "velocity",
         "joint_names": list(adapter.action_term._joint_names),
-        "body_names": list(adapter.env.cfg.amp_body_names),
-        "anchor_body_name": adapter.env.cfg.anchor_link_name,
+        "body_names": body_names,
+        "anchor_body_name": anchor_name or "",
+        "amp_joint_names": list(joints_names or []),
         "action_scale": scale.tolist(),
         "action_offset": offset.tolist(),
         "quaternion_order": "xyzw",
