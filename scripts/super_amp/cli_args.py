@@ -49,7 +49,7 @@ def parse_task_configs(parser: argparse.ArgumentParser, *, play: bool = False):
     else:
         args.device = env_cfg.sim.device
     if args.motion_file is not None:
-        env_cfg.events.reset_from_expert.params["motion_file"] = str(args.motion_file.resolve())
+        env_cfg.events.reset_from_motion.params["motion_dir"] = str(args.motion_file.resolve())
     if env_cfg.scene.num_envs <= 0:
         parser.error("--num_envs must be positive")
     return args, env_cfg, agent_cfg

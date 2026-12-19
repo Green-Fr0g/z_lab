@@ -8,13 +8,14 @@ from datetime import datetime
 import gymnasium as gym
 import torch
 from cli_args import add_common_args, checkpoint_path, parse_task_configs
+from superamp.amp import AMPFeatureCfg
 from superamp.learners import (
     ActorCriticPolicyLearnerCfg,
     BpttPolicyLearnerCfg,
     DiscriminatorLearnerCfg,
     WorldModelLearnerCfg,
 )
-from superamp.runners import ImaginedSuperAmpRunner, SuperAmpRunner, SuperAmpRunnerCfg
+from superamp.runners import SuperAmpRunner, SuperAmpRunnerCfg
 
 from isaaclab.app import launch_simulation
 
@@ -43,6 +44,12 @@ def build_runner_cfg(agent_cfg: AgentCfg) -> SuperAmpRunnerCfg:
     values["policy"] = policy_class(**policy)
     values["world_model"] = WorldModelLearnerCfg(**values["world_model"])
     values["discriminator"] = DiscriminatorLearnerCfg(**values["discriminator"])
+    feature = values.pop("feature")
+    values["feature"] = AMPFeatureCfg(
+        joints_names=feature.get("joints_names"),
+        anchor_name=feature.get("anchor_name"),
+        body_names=feature.get("body_names"),
+    )
     return SuperAmpRunnerCfg(**values)
 
 
@@ -53,7 +60,6 @@ def main() -> None:
     parser.add_argument("--run_name", "--run-name")
     parser.add_argument("--replay-ratio", type=float)
     parser.add_argument("--world-model-checkpoint", help="Standalone world-model checkpoint, or 'latest'.")
-    parser.add_argument("--source", choices=("true", "imagine"), default="true", help="Source of AMP policy samples.")
     args, env_cfg, agent_cfg = parse_task_configs(parser)
     if args.checkpoint and args.world_model_checkpoint:
         parser.error("--checkpoint and --world-model-checkpoint are mutually exclusive")
@@ -61,8 +67,6 @@ def main() -> None:
         agent_cfg.max_iterations = args.max_iterations
     if args.run_name is not None:
         agent_cfg.run_name = args.run_name
-    if args.source == "imagine":
-        agent_cfg.run_name = f"{agent_cfg.run_name}_imagine" if agent_cfg.run_name else "imagine"
     if args.replay_ratio is not None:
         agent_cfg.replay_ratio = args.replay_ratio
     cfg = build_runner_cfg(agent_cfg)
@@ -85,9 +89,8 @@ def main() -> None:
         env = gym.make(args.task, cfg=env_cfg)
         try:
             checkpoint = torch.load(resume_path, map_location=env.unwrapped.device) if resume_path is not None else None
-            runner_class = ImaginedSuperAmpRunner if args.source == "imagine" else SuperAmpRunner
-            runner = runner_class(env, cfg)
-            metadata = {"agent": args.agent, "amp_policy_source": args.source}
+            runner = SuperAmpRunner(env, cfg)
+            metadata = {"agent": args.agent}
             if checkpoint is not None:
                 runner.load(checkpoint)
                 del checkpoint

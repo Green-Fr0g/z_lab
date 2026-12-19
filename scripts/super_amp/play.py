@@ -32,8 +32,14 @@ def run_playback(
     actor.load_state_dict(checkpoint["actor"])
     actor.eval()
     if checkpoint_file is not None:
+        feature = checkpoint.get("amp_feature", checkpoint.get("config", {}).get("feature"))
         files = export_actor(
-            actor, adapter, checkpoint_file.parent / "exported", checkpoint_file.stem, cfg.history_length
+            actor,
+            adapter,
+            checkpoint_file.parent / "exported",
+            checkpoint_file.stem,
+            cfg.history_length,
+            feature=feature,
         )
         print("[SuperAMP] deployment files written to " + ", ".join(map(str, files)))
     env = adapter.env
