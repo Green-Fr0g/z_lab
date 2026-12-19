@@ -77,9 +77,22 @@ class BpttPolicyLearner:
         self.actor_parameters = list(actor.parameters())
         self.actor_optimizers = build_optimizers([actor], cfg.learning_rate, device, betas=(0.9, cfg.beta2))
         self._rollout_actor = torch.compile(actor) if device.type == "cuda" else actor
+        amp_cfg = world_model_env.discriminator.cfg
+        amp_window_length = 1 + (amp_cfg.num_frames - 1) * amp_cfg.frame_stride
+        raw_dim = world_model_env.amp_features.raw_dim
+        self.amp_windows = torch.empty(
+            cfg.num_batches, cfg.horizon, cfg.batch_size, amp_window_length, raw_dim, device=device
+        )
+        self.amp_alive = torch.empty(cfg.num_batches, cfg.horizon, cfg.batch_size, dtype=torch.bool, device=device)
         self._captured_update = CapturedUpdate(self._update_from, self._graph_state)
         for optimizer in self.actor_optimizers:
             optimizer.register_load_state_dict_post_hook(self._reset_captured_update)
+
+    def amp_window_batches(self):
+        """Yield raw AMP windows collected during the latest policy rollout, filtered by survival."""
+        for batch_windows, batch_alive in zip(self.amp_windows, self.amp_alive, strict=True):
+            for windows, alive in zip(batch_windows, batch_alive, strict=True):
+                yield windows[alive]
 
     def update(self) -> dict[str, torch.Tensor]:
         """Run configured model rollouts and update the policy."""
@@ -96,17 +109,17 @@ class BpttPolicyLearner:
 
     def _update_from(self, batches: TensorDict) -> dict[str, torch.Tensor]:
         logs: dict[str, list[torch.Tensor]] = {}
-        for starts in batches.unbind(0):
-            for name, value in self._train_batch(starts).items():
+        for batch_index, starts in enumerate(batches.unbind(0)):
+            for name, value in self._train_batch(starts, batch_index).items():
                 logs.setdefault(name, []).append(value)
         scale = self.world_model_env.representation.dt * self.cfg.horizon
         reward = torch.stack(logs.pop("return")).mean() / scale
         metrics = {f"Policy/{name}": torch.stack(values).mean() for name, values in logs.items()}
         return {"Policy/reward": reward, **metrics}
 
-    def _train_batch(self, starts: TensorDict) -> dict[str, torch.Tensor]:
+    def _train_batch(self, starts: TensorDict, batch_index: int = 0) -> dict[str, torch.Tensor]:
         """Optimize the policy on one imagined rollout."""
-        rollout, total_return, aux_loss, last_observations = self._collect_model_rollout(starts)
+        rollout, total_return, aux_loss, last_observations = self._collect_model_rollout(starts, batch_index)
         actor_grad_norm = optimize_step(
             self.actor_optimizers,
             (aux_loss - total_return).mean(),
@@ -126,9 +139,11 @@ class BpttPolicyLearner:
     def _collect_model_rollout(
         self,
         starts: TensorDict,
+        batch_index: int = 0,
     ) -> tuple[list[TensorDict], torch.Tensor, torch.Tensor, TensorDict]:
         observations = self.world_model_env.reset(starts)
         survival = torch.ones(self.cfg.batch_size, device=starts.device)
+        amp_alive = torch.ones(self.cfg.batch_size, device=starts.device, dtype=torch.bool)
         total_return = torch.zeros_like(survival)
         aux_loss = torch.zeros_like(survival)
         auxiliary_loss = getattr(self.actor, "auxiliary_loss", None)
@@ -138,6 +153,9 @@ class BpttPolicyLearner:
             if auxiliary_loss is not None:
                 aux_loss = aux_loss + auxiliary_loss()
             next_observations, reward, termination = self.world_model_env.step(action)
+            self.amp_windows[batch_index, step].copy_(self.world_model_env.last_amp_window.detach())
+            self.amp_alive[batch_index, step].copy_(amp_alive)
+            amp_alive = amp_alive & (torch.rand_like(termination) >= termination)
             if reward.device != total_return.device:
                 raise RuntimeError(
                     "world-model rollout tensors are split across devices: "

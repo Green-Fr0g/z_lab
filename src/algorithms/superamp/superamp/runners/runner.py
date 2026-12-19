@@ -249,23 +249,6 @@ class SuperAmpRunner:
             logger.process_env_step(rewards, dones, extras)
         return rewards
 
-    @torch.no_grad()
-    def _collect_imagined_windows(self) -> None:
-        """Collect policy AMP raw windows from imagined velocity-policy rollouts."""
-        env = self.world_model_env
-        horizon = max(self.cfg.policy.horizon, self.amp_replay.window_length)
-        starts = self.replay_buffer.sample_rollout(
-            max(env.history_length, self.amp_replay.window_length - 1), horizon, self.cfg.policy.batch_size
-        )
-        observations = env.reset(starts)
-        alive = torch.ones(env.batch_size, dtype=torch.bool, device=self.adapter.device)
-        for _step in range(horizon):
-            actions = self.actor(observations)
-            actions = actions + torch.randn_like(actions) * self.cfg.action_noise
-            observations, _, termination = env.step(actions)
-            self.amp_replay.insert_windows(env.last_amp_window[alive])
-            alive = alive & (torch.rand_like(termination) >= termination)
-
     def _synchronize_cuda(self) -> None:
         if self.adapter.device.type == "cuda":
             torch.cuda.synchronize(self.adapter.device)
@@ -300,15 +283,21 @@ class SuperAmpRunner:
             policy_time += time.perf_counter() - policy_start
         return world_model_time, policy_time
 
+    def _insert_policy_amp_windows(self) -> None:
+        for windows in self.policy_learner.amp_window_batches():
+            self.amp_replay.insert_windows(windows)
+
     def _update_policy(self) -> dict[str, torch.Tensor]:
-        self._collect_imagined_windows()
-        if not self.amp_replay.size:
-            return {}
-        num_batches, self._amp_update_credit = divmod(self._amp_update_credit, self.cfg.discriminator.num_steps_per_env)
-        losses = {}
-        if num_batches:
-            losses = self.discriminator_learner.update(self.expert, self.amp_replay, self._amp_batch_size, num_batches)
-        losses.update(self.policy_learner.update())
+        losses = self.policy_learner.update()
+        self._insert_policy_amp_windows()
+        if self.amp_replay.size:
+            num_batches, self._amp_update_credit = divmod(
+                self._amp_update_credit, self.cfg.discriminator.num_steps_per_env
+            )
+            if num_batches:
+                losses.update(
+                    self.discriminator_learner.update(self.expert, self.amp_replay, self._amp_batch_size, num_batches)
+                )
         return losses
 
     def run(self, log_dir: Path, infos: dict | None = None) -> Path:
