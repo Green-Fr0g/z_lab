@@ -7,6 +7,7 @@
 
 from .amp_ppo import AMPPPO
 from .distillation import Distillation
+from .dreamwaq_ppo import DreamWaQPPO
 from .ppo import PPO
 
-__all__ = ["AMPPPO", "PPO", "Distillation"]
+__all__ = ["AMPPPO", "PPO", "Distillation", "DreamWaQPPO"]

@@ -7,6 +7,7 @@
 | 任务 | 用途 | 代表性任务 ID |
 | --- | --- | --- |
 | Velocity | 跟踪机身速度指令 | `ZLab-Velocity-Unitree-G1` |
+| DreamWaQ | 用本体观测历史估计速度和环境特征，在复杂地形上训练步态 | `ZLab-DreamWaQ-Unitree-G1` |
 | AMP | 用参考动作约束行走风格 | `ZLab-AMP-Unitree-G1` |
 | Mimic | 跟踪全身参考动作 | `ZLab-Mimic-Unitree-G1` |
 | SuperAMP | 结合 AMP 的速度跟踪策略训练 | `ZLab-SuperAMP-GenCoord-G1-23DOF` |
@@ -47,14 +48,18 @@ uv run --extra ovphysx isaaclab zero_agent --task ZLab-Velocity-Unitree-G1 --num
 
 ## 训练与播放
 
-### Velocity、AMP 和 Mimic
+### Velocity、DreamWaQ、AMP 和 Mimic
 
-这三类任务使用 RSL-RL。`./z_lab.sh -t` 和 `./z_lab.sh -p` 分别调用 Isaac Lab 的训练和播放入口。播放默认使用 Newton GL，可通过 `--viz` 选择其他可视化方式。
+这四类任务使用 RSL-RL。`./z_lab.sh -t` 和 `./z_lab.sh -p` 分别调用 Isaac Lab 的训练和播放入口。播放默认使用 Newton GL，可通过 `--viz` 选择其他可视化方式。
 
 ```bash
 # 训练速度跟踪策略并播放最近的检查点
 ./z_lab.sh -t --task ZLab-Velocity-Unitree-G1 --viz none
 ./z_lab.sh -p --task ZLab-Velocity-Unitree-G1 --checkpoint latest
+
+# 训练 DreamWaQ，不需要 AMP 动作数据。另支持 ZLab-DreamWaQ-Unitree-G1-23DOF 和 ZLab-DreamWaQ-DR02
+./z_lab.sh -t --task ZLab-DreamWaQ-Unitree-G1 --viz none
+./z_lab.sh -p --task ZLab-DreamWaQ-Unitree-G1 --checkpoint latest
 
 # 使用任务自带的参考动作训练 AMP 或 Mimic
 ./z_lab.sh -t --task ZLab-AMP-Unitree-G1 --viz none
@@ -62,6 +67,24 @@ uv run --extra ovphysx isaaclab zero_agent --task ZLab-Velocity-Unitree-G1 --num
 ```
 
 AMP 的参考动作目录由 agent 配置中的 `amp_motion_files` 指定。Mimic 可以通过 `env.commands.motion.motion_file=/path/to/motion.npz` 指定参考动作。播放时也可将 `--checkpoint latest` 换成具体的检查点路径。
+
+#### DreamWaQ 配置
+
+在 [DreamWaQ 机型目录](src/z_lab/tasks/dreamwaq/config/) 中选择 `g1`、`g1_23dof` 或 `dr02`。以 G1 为例，在 [dreamwaq_env_cfg.py](src/z_lab/tasks/dreamwaq/config/g1/dreamwaq_env_cfg.py) 修改关节顺序、足底偏移和奖励权重，在 [agents/rsl_rl_ppo_cfg.py](src/z_lab/tasks/dreamwaq/config/g1/agents/rsl_rl_ppo_cfg.py) 修改网络、隐变量维度、KL 权重和 PPO 参数。三种机型共用 [DreamWaQ 观测配置](src/z_lab/tasks/dreamwaq/dreamwaq_env_cfg.py) 和 [locomotion 奖励函数](src/z_lab/tasks/locomotion/mdp/rewards.py)。
+
+DreamWaQ 使用 Isaac Lab 自带的 Rough 地形，包含双向金字塔楼梯、随机方块、随机起伏和双向斜坡。每块地形为 8 m × 8 m，共 10 行 × 20 列。训练时按行走距离调节难度，速度课程独立更新。播放时保留地形并关闭课程。左右脚各有一个挂在足端 link 上的 RayCaster，扫描 15 cm × 9 cm 区域，间距为 3 cm。足底高度和两项抬脚奖励取各脚扫描范围内的最小离地高度。Critic 按机身、左脚、右脚顺序拼接地形采样，跌倒判定使用机身扫描的中心点。
+
+| 观测组 | 输入内容 | G1 / DR02 | G1 23 自由度 |
+| --- | --- | ---: | ---: |
+| `policy` | 当前帧本体观测和指令 | 96 | 78 |
+| `decoder_velocity` | 当前机身坐标系下的无噪声线速度 | 3 | 3 |
+| `critic` | 机身、足部和关节状态，含 117 个机身和 48 个足端地形采样点 | 276 | 258 |
+
+DreamWaQStorage 按时间存储单帧观测。默认 `frame=5`、`strike=1`，编码器从当前帧向前取 5 帧 `policy`，历史不足时重复首帧。速度监督取当前帧 `decoder_velocity`，重建目标取同一回合内真实存在的下一帧 `policy`。
+
+DreamWaQPPO 使用独立优化器训练 PPO 和 VAE。训练时 AdaBoot 根据回合回报的变异系数调整使用估计速度的概率。播放和部署时，编码器输入形状为 `[B, 5, D]`，输出为 3 维速度均值和 16 维隐变量均值。将当前帧 `policy` 与这 19 维输出依次拼接后送入 Actor。
+
+播放时，检查点所在目录的 `exported/` 下会生成 `encoder.pt`、`policy.pt`、`encoder.onnx` 和 `policy.onnx`。如果生成了 `policy.onnx.data`，部署时需将它与 `policy.onnx` 放在同一目录。
 
 ### SuperMimic
 
