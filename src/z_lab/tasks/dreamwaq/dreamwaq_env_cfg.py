@@ -499,7 +499,7 @@ class DreamWaQEnvCfg(ManagerBasedRLEnvCfg):
 
         self.sim.dt = 0.005
         self.sim.render_interval = self.decimation
-        self.sim.physics = mdp.SimplePhysicsCfg()
+        self.sim.physics = mdp.DreamWaQPhysicsCfg()
         self.sim.physics_material = self.scene.terrain.physics_material
 
         self.scene.contact_forces.update_period = self.sim.dt
