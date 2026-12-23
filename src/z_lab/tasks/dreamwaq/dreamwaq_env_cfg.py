@@ -502,6 +502,7 @@ class DreamWaQEnvCfg(ManagerBasedRLEnvCfg):
         self.sim.physics = mdp.DreamWaQPhysicsCfg()
         self.sim.physics_material = self.scene.terrain.physics_material
 
+        self.scene.terrain.terrain_generator.curriculum = self.curriculum.terrain_levels is not None
         self.scene.contact_forces.update_period = self.sim.dt
         self.scene.height_scanner.update_period = self.decimation * self.sim.dt
         self.scene.left_foot_scanner.update_period = self.decimation * self.sim.dt
@@ -514,6 +515,7 @@ class DreamWaQEnvCfg(ManagerBasedRLEnvCfg):
         self.events.base_external_force_torque = None
         self.events.push_robot = None
 
+        self.scene.terrain.terrain_generator.curriculum = False
         self.curriculum.terrain_levels = None
         self.curriculum.command_vel = None
         self.commands.base_velocity.ranges = self.commands.base_velocity.limit_ranges.copy()
