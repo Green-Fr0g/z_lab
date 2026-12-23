@@ -152,3 +152,13 @@ def test_encoder_targets_and_metrics(normalize):
         assert encoder.obs_normalizer.count.item() == 4
     _, single = encoder.compute_losses(DreamWaQStorage.Batch(history[:1], velocity[:1], target[:1]))
     assert single["latent_mean_std"].item() == 0
+
+
+@pytest.mark.parametrize("robot", ["Unitree-G1", "Unitree-G1-23DOF", "DR02"])
+def test_dreamwaq_training_defaults(robot):
+    task = f"ZLab-DreamWaQ-{robot}"
+    env = load_cfg_from_registry(task, "env_cfg_entry_point")
+    runner = load_cfg_from_registry(task, "rsl_rl_cfg_entry_point")
+    assert env.rewards.action_rate_l2.weight == -0.01
+    assert runner.actor.distribution_cfg.init_std == 0.5
+    assert runner.encoder.beta == 0.01

@@ -20,7 +20,7 @@ class DR02DreamWaQPPORunnerCfg(RslRlOnPolicyRunnerCfg):
         hidden_dims=[512, 256, 128],
         activation="elu",
         obs_normalization=True,
-        distribution_cfg=RslRlMLPModelCfg.GaussianDistributionCfg(init_std=1.0),
+        distribution_cfg=RslRlMLPModelCfg.GaussianDistributionCfg(init_std=0.5),
     )
 
     critic = RslRlMLPModelCfg(
@@ -36,7 +36,7 @@ class DR02DreamWaQPPORunnerCfg(RslRlOnPolicyRunnerCfg):
         frame=5,
         strike=1,
         latent_dim=16,
-        beta=1.0,
+        beta=0.01,
         learning_rate=1e-3,
     )
 

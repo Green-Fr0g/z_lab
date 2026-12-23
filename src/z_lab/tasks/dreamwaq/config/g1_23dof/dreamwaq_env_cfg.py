@@ -89,7 +89,7 @@ class UnitreeG123DreamWaQEnvCfg(DreamWaQEnvCfg):
         self.rewards.joint_vel.weight = -0.001
         self.rewards.joint_acc.weight = -2.5e-7
         self.rewards.dof_pos_limits.weight = -1.0
-        self.rewards.action_rate_l2.weight = -0.1
+        self.rewards.action_rate_l2.weight = -0.01
 
         # Foot motion and landing
         # self.rewards.gait.weight = 0.5
