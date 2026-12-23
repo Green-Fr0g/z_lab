@@ -37,6 +37,7 @@ class DR02DreamWaQPPORunnerCfg(RslRlOnPolicyRunnerCfg):
         strike=1,
         latent_dim=16,
         beta=1.0,
+        learning_rate=1e-3,
     )
 
     algorithm = RslRlDreamWaQPpoAlgorithmCfg(

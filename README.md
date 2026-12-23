@@ -80,7 +80,7 @@ DreamWaQ 使用 Isaac Lab 自带的 Rough 地形，包含双向金字塔楼梯�
 | `decoder_velocity` | 当前机身坐标系下的无噪声线速度 | 3 | 3 |
 | `critic` | 机身、足部和关节状态，含 117 个机身和 48 个足端地形采样点 | 276 | 258 |
 
-DreamWaQStorage 按时间存储单帧观测。默认 `frame=5`、`strike=1`，编码器从当前帧向前取 5 帧 `policy`，历史不足时重复首帧。速度监督取当前帧 `decoder_velocity`，重建目标取同一回合内真实存在的下一帧 `policy`。
+DreamWaQStorage 按时间步循环存储单帧 `policy`、`decoder_velocity` 和 `done`。配置项 `algorithm.encoder_replay_buffer_size` 以每个环境的控制步数为单位，默认保留两轮（48 步），至少容纳完整历史和一帧后继。编码器从有效时间点均匀有放回采样，按 `frame=5`、`strike=1` 从当前帧向前取 5 帧。遇到回合起点或环形覆盖导致历史不足时，重复同一回合内最早保留的帧。速度监督取当前帧，重建目标取同一回合的真实下一帧。PPO 和归一化统计只使用当前轮数据。
 
 DreamWaQPPO 使用独立优化器训练 PPO 和 VAE。训练时 AdaBoot 根据回合回报的变异系数调整使用估计速度的概率。播放和部署时，编码器输入形状为 `[B, 5, D]`，输出为 3 维速度均值和 16 维隐变量均值。将当前帧 `policy` 与这 19 维输出依次拼接后送入 Actor。
 

@@ -4,7 +4,9 @@ from types import SimpleNamespace
 
 import pytest
 import torch
+from rsl_rl.models import DreamWaQVAE
 from rsl_rl.runners import OnPolicyRunner
+from rsl_rl.storage import DreamWaQStorage
 from tensordict import TensorDict
 
 from isaaclab.managers import SceneEntityCfg
@@ -20,6 +22,8 @@ def test_dreamwaq_update_and_blind_export(tmp_path):
     runner_cfg = load_cfg_from_registry("ZLab-DreamWaQ-Unitree-G1", "rsl_rl_cfg_entry_point")
     cfg = handle_deprecated_rsl_rl_cfg(runner_cfg, check_rsl_rl_version()).to_dict()
     cfg.update(num_steps_per_env=3)
+    assert cfg["encoder"]["learning_rate"] == cfg["algorithm"]["learning_rate"] == 1e-3
+    cfg["encoder"]["learning_rate"] = 5e-4
     cfg["algorithm"].update(num_learning_epochs=1, num_mini_batches=2)
     obs = TensorDict(
         {"policy": torch.randn(4, 96), "decoder_velocity": torch.randn(4, 3), "critic": torch.randn(4, 276)}, [4]
@@ -40,6 +44,10 @@ def test_dreamwaq_update_and_blind_export(tmp_path):
         log_prob = alg.actor.get_output_log_prob(alg.storage.actions.flatten(0, 1))
         torch.testing.assert_close(log_prob.flatten(), alg.storage.actions_log_prob.flatten())
     losses = alg.update()
+    assert alg.encoder_optimizer.param_groups[0]["lr"] == 5e-4
+    assert alg.encoder.obs_normalizer.count.item() == 12
+    assert losses["velocity_mean_mse"] >= 0
+    assert losses["latent_mean_std"] >= 0
     assert losses["boot_probability"] == pytest.approx(1 - torch.tanh(torch.tensor(0.5)).item())
     assert losses["autoencoder"] == pytest.approx(sum(losses[k] for k in ("velocity", "reconstruction", "context_kl")))
     for module, before in zip((alg.actor, alg.critic, alg.encoder), initial, strict=True):
@@ -110,3 +118,37 @@ def test_local_ground_height_on_stairs():
     scene["height_scanner"].data.ray_hits_w.torch[0, 1, 2] = -0.4
     assert mdp.low_base(env, ("height_scanner",), 0.2).item()
     torch.testing.assert_close(mdp.foot_height(*args), torch.tensor([[0.06, 0.14]]))
+
+
+@pytest.mark.parametrize("robot", ["Unitree-G1", "Unitree-G1-23DOF", "DR02"])
+def test_terrain_curriculum_matches_training_and_play(robot):
+    cfg = load_cfg_from_registry(f"ZLab-DreamWaQ-{robot}", "env_cfg_entry_point")
+    assert cfg.curriculum.terrain_levels is not None
+    assert cfg.scene.terrain.terrain_generator.curriculum is True
+
+    cfg.play_mode()
+    assert cfg.curriculum.terrain_levels is None
+    assert cfg.scene.terrain.terrain_generator.curriculum is False
+
+
+@pytest.mark.parametrize("normalize", [True, False])
+def test_encoder_targets_and_metrics(normalize):
+    encoder = DreamWaQVAE(2, 2, 2, [4], obs_normalization=normalize)
+    history = torch.tensor([[[10.0, 20.0], [6.0, 12.0]], [[8.0, 14.0], [4.0, 10.0]]])
+    encoder.update_normalization(history)
+    target = torch.tensor([[9.0, 12.0], [7.0, 18.0]])
+    velocity = torch.ones(2, 3)
+    batch = DreamWaQStorage.Batch(history, velocity, target)
+    with torch.no_grad():
+        for parameter in encoder.decoder.parameters():
+            parameter.zero_()
+    mean, _ = encoder.encode(history)
+    losses, metrics = encoder.compute_losses(batch)
+    torch.testing.assert_close(losses["reconstruction"], encoder.obs_normalizer(target).square().mean())
+    torch.testing.assert_close(metrics["velocity_mean_mse"], (mean[:, :3] - velocity).square().mean())
+    torch.testing.assert_close(metrics["latent_mean_std"], (mean[0, 3:] - mean[1, 3:]).abs().mean() / 2)
+    assert all(not value.requires_grad for value in metrics.values())
+    if normalize:
+        assert encoder.obs_normalizer.count.item() == 4
+    _, single = encoder.compute_losses(DreamWaQStorage.Batch(history[:1], velocity[:1], target[:1]))
+    assert single["latent_mean_std"].item() == 0

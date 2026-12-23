@@ -25,19 +25,28 @@ class DreamWaQPPO(PPO):
         storage: RolloutStorage,
         encoder_cfg: dict,
         adaptive_bootstrap: bool = True,
+        encoder_replay_buffer_size: int | None = None,
         **ppo_cfg: Any,
     ) -> None:
         """Build the context estimator independently of the actor and critic."""
         super().__init__(actor, critic, storage, **ppo_cfg)
         encoder_class, params = resolve_class(encoder_cfg)
         strike = params.pop("strike")
+        encoder_lr = params.pop("learning_rate", 1e-3)
         obs = storage.observations[0]
         self.encoder: DreamWaQVAE = encoder_class(policy_dim=obs["policy"].shape[-1], **params).to(self.device)
-        self.encoder_storage = DreamWaQStorage(
-            storage.num_envs, storage.num_transitions_per_env, obs, self.encoder.frame, strike, self.device
+        if encoder_replay_buffer_size is None:
+            encoder_replay_buffer_size = max(2 * storage.num_transitions_per_env, (self.encoder.frame - 1) * strike + 2)
+        self.encoder_replay_buffer = DreamWaQStorage(
+            num_envs=storage.num_envs,
+            observation_dim=obs["policy"].shape[-1],
+            capacity=encoder_replay_buffer_size,
+            device=self.device,
+            frame=self.encoder.frame,
+            strike=strike,
         )
         self.encoder_optimizer = resolve_optimizer(ppo_cfg.get("optimizer", "adam"))(
-            self.encoder.parameters(), lr=self.learning_rate
+            self.encoder.parameters(), lr=encoder_lr
         )
         self.policy = _DreamWaQPolicy(actor, self.encoder, strike)
 
@@ -61,8 +70,7 @@ class DreamWaQPPO(PPO):
     def process_env_step(
         self, obs: TensorDict, rewards: torch.Tensor, dones: torch.Tensor, extras: dict[str, torch.Tensor]
     ) -> None:
-        """Record o_t and v_t before PPO clears the transition and reset finished histories."""
-        self.encoder_storage.add_transition(self.transition.observations, dones)
+        """Accumulate episode returns and reset finished histories."""
         done = dones.view(-1).bool()
         if self.adaptive_bootstrap:
             self.episode_returns.add_(rewards.view(-1))
@@ -73,13 +81,16 @@ class DreamWaQPPO(PPO):
         super().process_env_step(obs, rewards, dones, extras)
 
     def update(self) -> dict[str, float]:
-        """Apply standard PPO to fixed contexts, then fit the estimator on the same rollout."""
+        """Use fresh transitions for PPO and replay complete windows for the estimator."""
+        observations = self.storage.observations[: self.storage.step]
+        self.encoder_replay_buffer.insert(observations, self.storage.dones[: self.storage.step])
         losses = super().update()
         if self.adaptive_bootstrap:
             self._update_boot_probability()
             losses["boot_probability"] = self.boot_probability.item()
+        self.encoder.update_normalization(observations["policy"])
         losses.update(self._update_encoder())
-        self.encoder_storage.clear()
+        losses["encoder_replay_size"] = float(self.encoder_replay_buffer.num_samples)
         return losses
 
     @torch.no_grad()
@@ -97,23 +108,21 @@ class DreamWaQPPO(PPO):
 
     def _update_encoder(self) -> dict[str, float]:
         """Optimize velocity, reconstruction and latent KL independently of PPO's adaptive LR."""
-        storage = self.encoder_storage
-        batch_size = storage.step * storage.num_envs // self.num_mini_batches
-        num_updates = self.num_learning_epochs * self.num_mini_batches
-        num_pairs = storage.valid_pairs.shape[0]
+        replay = self.encoder_replay_buffer
+        size = replay.num_samples
         if self.is_multi_gpu:
-            # All ranks must participate in the same gradient reductions.
-            count = torch.tensor(num_pairs, device=self.device)
+            # Every rank must participate in the same gradient reductions.
+            count = torch.tensor(size, device=self.device)
             torch.distributed.all_reduce(count, op=torch.distributed.ReduceOp.MIN)
-            num_pairs = count.item()
-        if num_pairs == 0:
-            self.encoder.update_normalization(storage.policy[: storage.step])
+            size = count.item()
+        if not size:
             return {"autoencoder": 0.0}
 
+        num_updates = self.num_learning_epochs * self.num_mini_batches
+        batch_size = self.storage.num_envs * self.storage.num_transitions_per_env // self.num_mini_batches
         totals: dict[str, torch.Tensor] = {}
-        for _ in range(num_updates):
-            batch = storage.sample(batch_size)
-            terms = self.encoder.compute_losses(batch)
+        for batch in replay.feed_forward_generator(num_updates, batch_size):
+            terms, metrics = self.encoder.compute_losses(batch)
             loss = sum(terms.values())
             self.encoder_optimizer.zero_grad(set_to_none=True)
             loss.backward()
@@ -121,12 +130,9 @@ class DreamWaQPPO(PPO):
                 reduce_gradients_in_buckets(self.encoder.parameters(), self.gpu_world_size, self.grad_reduce_bucket_mb)
             nn.utils.clip_grad_norm_(self.encoder.parameters(), self.max_grad_norm)
             self.encoder_optimizer.step()
-            for name, term in terms.items():
+            for name, term in {**terms, **metrics, "autoencoder": loss}.items():
                 totals[name] = totals.get(name, 0) + term.detach()
-        self.encoder.update_normalization(storage.policy[: storage.step])
-        losses = {name: total.item() / num_updates for name, total in totals.items()}
-        losses["autoencoder"] = sum(losses.values())
-        return losses
+        return {name: total.item() / num_updates for name, total in totals.items()}
 
     def train_mode(self) -> None:
         """Enable training for PPO and the estimator."""

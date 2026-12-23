@@ -76,7 +76,7 @@ class DreamWaQVAE(nn.Module):
         mean, logvar = self.encode(policy_history)
         return self.reparameterize(mean, logvar)
 
-    def compute_losses(self, batch: DreamWaQStorage.Batch) -> dict[str, torch.Tensor]:
+    def compute_losses(self, batch: DreamWaQStorage.Batch) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor]]:
         """Supervise velocity at t and policy at t+1, regularizing only the latent coordinates."""
         mean, logvar = self.encode(batch.policy_history)
         code = self.reparameterize(mean, logvar)
@@ -84,11 +84,18 @@ class DreamWaQVAE(nn.Module):
         latent_mean = mean[:, 3:]
         latent_logvar = logvar[:, 3:]
         kl = latent_mean.square() + latent_logvar.exp() - 1 - latent_logvar
-        return {
+        losses = {
             "velocity": mse_loss(code[:, :3], batch.decoder_velocity),
-            "reconstruction": mse_loss(next_policy, batch.next_policy),
+            "reconstruction": mse_loss(next_policy, self.obs_normalizer(batch.next_policy)),
             "context_kl": self.beta * 0.5 * kl.sum(dim=-1).mean(),
         }
+
+        with torch.no_grad():
+            metrics = {
+                "velocity_mean_mse": mse_loss(mean[:, :3], batch.decoder_velocity),
+                "latent_mean_std": latent_mean.std(dim=0, correction=0).mean(),
+            }
+        return losses, metrics
 
     def as_jit(self) -> nn.Module:
         """Return a deterministic encoder for TorchScript export."""

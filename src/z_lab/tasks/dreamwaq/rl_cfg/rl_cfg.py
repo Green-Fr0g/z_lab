@@ -24,6 +24,8 @@ class RslRlDreamWaQEncoderCfg:
 
     latent_dim: int = MISSING
     beta: float = MISSING
+    learning_rate: float = 1e-3
+    """Fixed learning rate for the encoder and decoder, independent of PPO scheduling."""
 
 
 @configclass
@@ -31,3 +33,5 @@ class RslRlDreamWaQPpoAlgorithmCfg(RslRlPpoAlgorithmCfg):
     class_name = "rsl_rl.algorithms.dreamwaq_ppo:DreamWaQPPO"
     adaptive_bootstrap: bool = True
     """Use episodic return variation to schedule estimated velocity during training."""
+    encoder_replay_buffer_size: int | None = None
+    """Replay capacity in steps per environment. Defaults to two rollouts with room for at least one full sample."""
