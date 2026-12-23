@@ -25,6 +25,8 @@ class DreamWaQPPO(PPO):
         storage: RolloutStorage,
         encoder_cfg: dict,
         adaptive_bootstrap: bool = True,
+        bootstrap_min_coverage: float = 0.5,
+        bootstrap_ramp_steps: int = 50,
         encoder_replay_buffer_size: int | None = None,
         **ppo_cfg: Any,
     ) -> None:
@@ -51,10 +53,15 @@ class DreamWaQPPO(PPO):
         self.policy = _DreamWaQPolicy(actor, self.encoder, strike)
 
         # Keep the latest completed return per environment, including episodes spanning rollouts.
+        if not 0 <= bootstrap_min_coverage <= 1 or bootstrap_ramp_steps < 1:
+            raise ValueError("AdaBoot requires coverage in [0, 1] and a positive ramp length.")
         self.adaptive_bootstrap = adaptive_bootstrap
+        self.bootstrap_min_coverage = bootstrap_min_coverage
+        self.bootstrap_ramp_steps = bootstrap_ramp_steps
         self.episode_returns = torch.zeros(storage.num_envs, device=self.device)
         self.last_returns = torch.zeros_like(self.episode_returns)
-        self.has_return = torch.zeros_like(self.episode_returns, dtype=torch.bool)
+        self.episode_lengths = torch.zeros_like(self.episode_returns)
+        self.last_lengths = torch.zeros_like(self.episode_returns)
         self.boot_probability = torch.tensor(0.0 if adaptive_bootstrap else 1.0, device=self.device)
 
     @torch.no_grad()
@@ -75,7 +82,9 @@ class DreamWaQPPO(PPO):
         if self.adaptive_bootstrap:
             self.episode_returns.add_(rewards.view(-1))
             self.last_returns.copy_(torch.where(done, self.episode_returns, self.last_returns))
-            self.has_return.logical_or_(done)
+            self.episode_lengths.add_(1)
+            self.last_lengths.copy_(torch.where(done, self.episode_lengths, self.last_lengths))
+            self.episode_lengths.masked_fill_(done, 0)
             self.episode_returns.masked_fill_(done, 0)
         self.policy.reset(done)
         super().process_env_step(obs, rewards, dones, extras)
@@ -95,16 +104,23 @@ class DreamWaQPPO(PPO):
 
     @torch.no_grad()
     def _update_boot_probability(self) -> None:
-        """Compute DreamWaQ Eq. (8) once enough environments have completed an episode."""
+        """Limit Eq. (8) when similar returns come from short or unsuccessful episodes."""
         returns = self.last_returns
-        stats = torch.stack((self.has_return.sum(), returns.sum(), returns.square().sum()))
+        lengths = self.last_lengths
+        stats = torch.stack(((lengths > 0).sum(), returns.sum(), returns.square().sum(), lengths.sum()))
+        num_envs = returns.numel()
         if self.is_multi_gpu:
             torch.distributed.all_reduce(stats)
-        count, total, squares = stats.unbind()
-        mean = total / count.clamp_min(1)
-        variance = (squares / count.clamp_min(1) - mean.square()).clamp_min(0)
-        cv = variance.sqrt() / mean.abs().clamp_min(1e-8)
-        self.boot_probability.copy_(torch.where((count >= 2) & (mean != 0), 1 - cv.tanh(), self.boot_probability))
+            num_envs *= self.gpu_world_size
+        count, total, squares, steps = stats.unbind()
+        divisor = count.clamp_min(1)
+        mean = total / divisor
+        variance = (squares / divisor - mean.square()).clamp_min(0)
+        cv = variance.sqrt() / mean.clamp_min(1e-8)
+        cap = steps / divisor / self.bootstrap_ramp_steps
+        probability = torch.where(mean > 0, torch.minimum(1 - cv.tanh(), cap), 0.0)
+        ready = count >= max(2, num_envs * self.bootstrap_min_coverage)
+        self.boot_probability.copy_(torch.where(ready, probability, self.boot_probability))
 
     def _update_encoder(self) -> dict[str, float]:
         """Optimize velocity, reconstruction and latent KL independently of PPO's adaptive LR."""

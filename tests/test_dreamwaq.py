@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 import torch
+from rsl_rl.algorithms import DreamWaQPPO
 from rsl_rl.models import DreamWaQVAE
 from rsl_rl.runners import OnPolicyRunner
 from rsl_rl.storage import DreamWaQStorage
@@ -48,7 +49,7 @@ def test_dreamwaq_update_and_blind_export(tmp_path):
     assert alg.encoder.obs_normalizer.count.item() == 12
     assert losses["velocity_mean_mse"] >= 0
     assert losses["latent_mean_std"] >= 0
-    assert losses["boot_probability"] == pytest.approx(1 - torch.tanh(torch.tensor(0.5)).item())
+    assert losses["boot_probability"] == pytest.approx(3 / 50)
     assert losses["autoencoder"] == pytest.approx(sum(losses[k] for k in ("velocity", "reconstruction", "context_kl")))
     for module, before in zip((alg.actor, alg.critic, alg.encoder), initial, strict=True):
         assert not torch.equal(next(module.parameters()), before)
@@ -162,3 +163,32 @@ def test_dreamwaq_training_defaults(robot):
     assert env.rewards.action_rate_l2.weight == -0.01
     assert runner.actor.distribution_cfg.init_std == 0.5
     assert runner.encoder.beta == 0.01
+
+
+def test_adaboot_limits_short_or_unsuccessful_episodes():
+    alg = SimpleNamespace(
+        last_returns=torch.zeros(8),
+        last_lengths=torch.zeros(8),
+        is_multi_gpu=False,
+        bootstrap_min_coverage=0.5,
+        bootstrap_ramp_steps=50,
+        boot_probability=torch.tensor(0.0),
+    )
+    alg.last_returns[:3] = 1
+    alg.last_lengths[:3] = 100
+    DreamWaQPPO._update_boot_probability(alg)
+    assert alg.boot_probability.item() == 0
+    alg.last_returns[3] = 1
+    alg.last_lengths[3] = 100
+    DreamWaQPPO._update_boot_probability(alg)
+    assert alg.boot_probability.item() == 1
+    alg.last_returns[:2] = 3
+    DreamWaQPPO._update_boot_probability(alg)
+    assert alg.boot_probability.item() == pytest.approx(1 - torch.tanh(torch.tensor(0.5)).item())
+    alg.last_lengths[:4] = 5
+    DreamWaQPPO._update_boot_probability(alg)
+    assert alg.boot_probability.item() == pytest.approx(0.1)
+    for reward in (-1, 0):
+        alg.last_returns[:4] = reward
+        DreamWaQPPO._update_boot_probability(alg)
+        assert alg.boot_probability.item() == 0
