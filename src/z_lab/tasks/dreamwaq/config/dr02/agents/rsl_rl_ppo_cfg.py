@@ -33,11 +33,8 @@ class DR02DreamWaQPPORunnerCfg(RslRlOnPolicyRunnerCfg):
         hidden_dims=[128, 64],
         activation="elu",
         obs_normalization=True,
-        frame=5,
-        strike=1,
         latent_dim=16,
         beta=0.01,
-        learning_rate=1e-3,
     )
 
     algorithm = RslRlDreamWaQPpoAlgorithmCfg(

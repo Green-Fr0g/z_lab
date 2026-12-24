@@ -1,4 +1,4 @@
-"""DreamWaQ extensions to the Isaac Lab RSL-RL configuration."""
+"""RSL-RL configurations for DreamWaQ."""
 
 from dataclasses import MISSING
 
@@ -9,33 +9,39 @@ from isaaclab_rl.rsl_rl import RslRlPpoAlgorithmCfg
 
 @configclass
 class RslRlDreamWaQEncoderCfg:
-    """DreamWaQ encoder and history sampling configuration."""
+    """Configuration for the DreamWaQ variational autoencoder."""
 
     class_name: str = "rsl_rl.models.dreamwaq_vae:DreamWaQVAE"
+    """The model class resolved by the DreamWaQ algorithm."""
+
     hidden_dims: list[int] = MISSING
+    """Hidden layer widths of the encoder. The decoder uses the reverse order."""
+
     activation: str = MISSING
+    """Activation function for the encoder and decoder hidden layers."""
+
     obs_normalization: bool = MISSING
-
-    frame: int = MISSING
-    """Number of policy frames including the current frame."""
-
-    strike: int = MISSING
-    """Number of environment steps between adjacent history frames."""
+    """Whether to normalize each observation frame and the reconstruction target."""
 
     latent_dim: int = MISSING
+    """Dimension of the latent vector, excluding the three base velocity components."""
+
     beta: float = MISSING
-    learning_rate: float = 1e-3
-    """Fixed learning rate for the encoder and decoder, independent of PPO scheduling."""
+    """Weight of the latent KL divergence in the autoencoder loss."""
 
 
 @configclass
 class RslRlDreamWaQPpoAlgorithmCfg(RslRlPpoAlgorithmCfg):
-    class_name = "rsl_rl.algorithms.dreamwaq_ppo:DreamWaQPPO"
+    """Configuration for the DreamWaQ PPO algorithm."""
+
+    class_name: str = "rsl_rl.algorithms.dreamwaq_ppo:DreamWaQPPO"
+    """The algorithm class resolved by the runner."""
+
     adaptive_bootstrap: bool = True
-    """Use episodic return variation to schedule estimated velocity during training."""
+    """Whether to use episode returns to adjust how often the actor receives estimated base velocity."""
+
     bootstrap_min_coverage: float = 0.5
-    """Fraction of environments with a completed return before updating AdaBoot."""
+    """Minimum fraction of environments that must complete an episode before updating the sampling probability."""
+
     bootstrap_ramp_steps: int = 50
-    """Mean episode length in control steps at which the AdaBoot probability cap reaches one."""
-    encoder_replay_buffer_size: int | None = None
-    """Replay capacity in steps per environment. Defaults to two rollouts with room for at least one full sample."""
+    """Mean episode length in control steps at which the sampling probability cap reaches one."""

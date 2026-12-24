@@ -137,6 +137,8 @@ class DreamWaQActionsCfg:
 class DreamWaQObservationsCfg:
     @configclass
     class PolicyCfg(ObsGroup):
+        """Share noisy frames in chronological order. The last frame is the actor observation."""
+
         base_ang_vel = ObsTerm(
             func=mdp.imu_ang_vel_b,
             noise=Unoise(n_min=-0.2, n_max=0.2),
@@ -167,6 +169,8 @@ class DreamWaQObservationsCfg:
         def __post_init__(self):
             self.enable_corruption = True
             self.concatenate_terms = True
+            self.history_length = 5
+            self.flatten_history_dim = False
 
     @configclass
     class DecoderVelocityCfg(ObsGroup):
