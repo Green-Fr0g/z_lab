@@ -7,7 +7,6 @@ import torch
 from rsl_rl.algorithms import DreamWaQPPO
 from rsl_rl.models import DreamWaQVAE
 from rsl_rl.runners import OnPolicyRunner
-from rsl_rl.storage import DreamWaQStorage
 from tensordict import TensorDict
 
 from isaaclab.managers import SceneEntityCfg
@@ -19,36 +18,57 @@ from isaaclab_tasks.utils import load_cfg_from_registry
 from z_lab.tasks.dreamwaq import mdp
 
 
-def test_dreamwaq_update_and_blind_export(tmp_path):
+def _make_runner(steps=3, mini_batches=2):
     runner_cfg = load_cfg_from_registry("ZLab-DreamWaQ-Unitree-G1", "rsl_rl_cfg_entry_point")
     cfg = handle_deprecated_rsl_rl_cfg(runner_cfg, check_rsl_rl_version()).to_dict()
-    cfg.update(num_steps_per_env=3)
-    assert cfg["encoder"]["learning_rate"] == cfg["algorithm"]["learning_rate"] == 1e-3
-    cfg["encoder"]["learning_rate"] = 5e-4
-    cfg["algorithm"].update(num_learning_epochs=1, num_mini_batches=2)
+    cfg.update(num_steps_per_env=steps)
+    cfg["algorithm"].update(num_learning_epochs=1, num_mini_batches=mini_batches, desired_kl=1e-9)
     obs = TensorDict(
-        {"policy": torch.randn(4, 96), "decoder_velocity": torch.randn(4, 3), "critic": torch.randn(4, 276)}, [4]
+        {"policy": torch.randn(4, 5, 96), "decoder_velocity": torch.randn(4, 3), "critic": torch.randn(4, 276)}, [4]
     )
     env = SimpleNamespace(num_envs=4, num_actions=29, cfg={}, get_observations=lambda: obs)
-    runner = OnPolicyRunner(env, cfg, device="cpu")
+    return OnPolicyRunner(env, cfg, device="cpu"), obs
+
+
+def test_dreamwaq_update_and_blind_export(tmp_path):
+    runner, obs = _make_runner()
     alg = runner.alg
     initial = [next(module.parameters()).detach().clone() for module in (alg.actor, alg.critic, alg.encoder)]
+    rates = []
+    alg.optimizer.register_step_pre_hook(lambda opt, *args: rates.append(tuple(g["lr"] for g in opt.param_groups)))
     with torch.inference_mode():
         for step in range(3):
+            alg.boot_probability.fill_(float(step > 0))
             alg.act(obs)
             done = torch.full((4,), step == 2)
+            obs = obs.clone()
+            obs["policy"].normal_()
             alg.process_env_step(obs, torch.tensor([1.0, 1.0, 3.0, 3.0]), done, {})
         alg.compute_returns(obs)
-        # PPO must evaluate the same inputs even though the estimator samples random context.
         rollout = alg.storage.observations.flatten(0, 1)
-        alg.actor(rollout, stochastic_output=True)
+        torch.testing.assert_close(rollout["policy"], rollout["encoder"][:, -1])
+        torch.testing.assert_close(rollout["context"][:4, :3], rollout["decoder_velocity"][:4])
+        sampled = alg.encoder(rollout["encoder"], stochastic_output=True, noise=rollout["noise"])
+        context = alg._apply_bootstrap(rollout, sampled)
+        torch.testing.assert_close(context, rollout["context"])
+        torch.testing.assert_close(context[4:, :3], sampled[4:, :3])
+        alg.actor(rollout.copy().set("context", context), stochastic_output=True)
         log_prob = alg.actor.get_output_log_prob(alg.storage.actions.flatten(0, 1))
         torch.testing.assert_close(log_prob.flatten(), alg.storage.actions_log_prob.flatten())
     losses = alg.update()
-    assert alg.encoder_optimizer.param_groups[0]["lr"] == 5e-4
+    assert len(rates) == 2 and all(actor == encoder for actor, encoder in rates)
+    assert rates[0] != rates[1]
     assert alg.encoder.obs_normalizer.count.item() == 12
-    assert losses["velocity_mean_mse"] >= 0
-    assert losses["latent_mean_std"] >= 0
+    assert set(losses) == {
+        "surrogate",
+        "entropy",
+        "value",
+        "velocity",
+        "reconstruction",
+        "context_kl",
+        "autoencoder",
+        "boot_probability",
+    }
     assert losses["boot_probability"] == pytest.approx(3 / 50)
     assert losses["autoencoder"] == pytest.approx(sum(losses[k] for k in ("velocity", "reconstruction", "context_kl")))
     for module, before in zip((alg.actor, alg.critic, alg.encoder), initial, strict=True):
@@ -59,34 +79,64 @@ def test_dreamwaq_update_and_blind_export(tmp_path):
     policy = runner.get_inference_policy()
     blind = obs.select("policy")
     expected = policy(blind)
-    restored = OnPolicyRunner(env, cfg, device="cpu")
+    restored, _ = _make_runner()
     restored.load(checkpoint)
     torch.testing.assert_close(restored.get_inference_policy()(blind), expected)
-    history = blind["policy"][:, None].expand(-1, 5, -1)
-    context = torch.jit.script(alg.encoder.as_jit())(history)
+    assert restored.alg.learning_rate == alg.learning_rate
+    context = torch.jit.script(alg.encoder.as_jit())(blind["policy"])
     actor = torch.jit.script(policy.as_jit())
-    torch.testing.assert_close(actor(torch.cat((blind["policy"], context), dim=-1)), expected)
+    torch.testing.assert_close(actor(torch.cat((blind["policy"][:, -1], context), dim=-1)), expected)
 
 
-def test_encoder_includes_current_frame_and_clears_only_reset_rows():
-    runner_cfg = load_cfg_from_registry("ZLab-DreamWaQ-Unitree-G1", "rsl_rl_cfg_entry_point")
-    cfg = handle_deprecated_rsl_rl_cfg(runner_cfg, check_rsl_rl_version()).to_dict()
-    cfg["encoder"].update(frame=3, strike=2)
-    obs = TensorDict(
-        {"policy": torch.zeros(2, 1), "decoder_velocity": torch.zeros(2, 3), "critic": torch.zeros(2, 1)}, [2]
-    )
-    env = SimpleNamespace(num_envs=2, num_actions=1, cfg={}, get_observations=lambda: obs)
-    runner = OnPolicyRunner(env, cfg, device="cpu")
-    policy = runner.get_inference_policy()
-    for step in range(5):
-        obs["policy"].fill_(step)
-        policy(obs.select("policy"))
-    policy.reset(torch.tensor([True, False]))
-    obs["policy"].fill_(5)
-    actions = policy(obs.select("policy"))
-    history = torch.tensor([[[5.0], [5.0], [5.0]], [[5.0], [3.0], [1.0]]])
-    context = runner.alg.encoder.as_jit()(history)
-    torch.testing.assert_close(actions, policy.as_jit()(torch.cat((obs["policy"], context), dim=-1)))
+def test_encoder_samples_only_latent_and_replays_noise():
+    encoder = DreamWaQVAE((5, 78), 16, [32])
+    history = torch.randn(4, 5, 78)
+    velocity, mean, logvar = encoder.encode(history)
+    deterministic = encoder(history)
+    torch.testing.assert_close(deterministic, torch.cat((velocity, mean), dim=-1))
+    sampled = encoder(history, stochastic_output=True)
+    torch.testing.assert_close(sampled[:, :3], velocity)
+    assert not torch.equal(sampled[:, 3:], mean)
+    noise = torch.randn_like(mean)
+    replay = encoder(history, stochastic_output=True, noise=noise)
+    torch.testing.assert_close(replay[:, 3:], mean + noise * (0.5 * logvar).exp())
+
+
+def test_last_step_supervises_only_real_successors():
+    runner, obs = _make_runner(steps=1, mini_batches=1)
+    alg = runner.alg
+    with torch.inference_mode():
+        for parameter in alg.encoder.decoder.parameters():
+            parameter.zero_()
+        obs["decoder_velocity"].fill_(2.0)
+        alg.act(obs)
+        successor = obs.clone()
+        successor["policy"].fill_(100.0)
+        successor["policy"][:2, -1] = 3.0
+        successor["decoder_velocity"].fill_(100.0)
+        done = torch.tensor([False, False, True, True])
+        alg.process_env_step(successor, torch.arange(4).float(), done, {"time_outs": torch.tensor([0, 0, 1, 0])})
+        alg.compute_returns(successor)
+        velocity, _, _ = alg.encoder.encode(obs["policy"][:2])
+        expected = (velocity - 2).square().mean().item()
+        expected_reconstruction = alg.encoder.obs_normalizer(successor["policy"][:2, -1]).square().mean().item()
+    losses = alg.update()
+    assert losses["velocity"] == pytest.approx(expected)
+    assert losses["reconstruction"] == pytest.approx(expected_reconstruction)
+
+
+def test_actor_updates_encoder_even_when_all_transitions_are_terminal():
+    runner, obs = _make_runner(steps=1, mini_batches=1)
+    alg = runner.alg
+    before = alg.encoder.latent_mean.weight.detach().clone()
+    with torch.inference_mode():
+        alg.act(obs)
+        alg.process_env_step(obs, torch.arange(4).float(), torch.ones(4, dtype=torch.bool), {})
+        alg.compute_returns(obs)
+    losses = alg.update()
+    assert losses["autoencoder"] == 0
+    assert not torch.equal(before, alg.encoder.latent_mean.weight)
+    assert all(p.grad is None for p in alg.encoder.decoder.parameters())
 
 
 def test_local_ground_height_on_stairs():
@@ -133,26 +183,22 @@ def test_terrain_curriculum_matches_training_and_play(robot):
 
 
 @pytest.mark.parametrize("normalize", [True, False])
-def test_encoder_targets_and_metrics(normalize):
-    encoder = DreamWaQVAE(2, 2, 2, [4], obs_normalization=normalize)
+def test_encoder_losses(normalize):
+    encoder = DreamWaQVAE((2, 2), 2, [4], obs_normalization=normalize)
     history = torch.tensor([[[10.0, 20.0], [6.0, 12.0]], [[8.0, 14.0], [4.0, 10.0]]])
     encoder.update_normalization(history)
     target = torch.tensor([[9.0, 12.0], [7.0, 18.0]])
     velocity = torch.ones(2, 3)
-    batch = DreamWaQStorage.Batch(history, velocity, target)
     with torch.no_grad():
         for parameter in encoder.decoder.parameters():
             parameter.zero_()
-    mean, _ = encoder.encode(history)
-    losses, metrics = encoder.compute_losses(batch)
+    vel, mean, logvar = encoder.encode(history)
+    losses = encoder.compute_losses(vel, mean, logvar, velocity, target)
     torch.testing.assert_close(losses["reconstruction"], encoder.obs_normalizer(target).square().mean())
-    torch.testing.assert_close(metrics["velocity_mean_mse"], (mean[:, :3] - velocity).square().mean())
-    torch.testing.assert_close(metrics["latent_mean_std"], (mean[0, 3:] - mean[1, 3:]).abs().mean() / 2)
-    assert all(not value.requires_grad for value in metrics.values())
+    torch.testing.assert_close(losses["velocity"], (vel - velocity).square().mean())
+    assert all(value.requires_grad for value in losses.values())
     if normalize:
         assert encoder.obs_normalizer.count.item() == 4
-    _, single = encoder.compute_losses(DreamWaQStorage.Batch(history[:1], velocity[:1], target[:1]))
-    assert single["latent_mean_std"].item() == 0
 
 
 @pytest.mark.parametrize("robot", ["Unitree-G1", "Unitree-G1-23DOF", "DR02"])
@@ -160,6 +206,8 @@ def test_dreamwaq_training_defaults(robot):
     task = f"ZLab-DreamWaQ-{robot}"
     env = load_cfg_from_registry(task, "env_cfg_entry_point")
     runner = load_cfg_from_registry(task, "rsl_rl_cfg_entry_point")
+    assert env.observations.policy.history_length == 5
+    assert not env.observations.policy.flatten_history_dim
     assert env.rewards.action_rate_l2.weight == -0.01
     assert runner.actor.distribution_cfg.init_std == 0.5
     assert runner.encoder.beta == 0.01
