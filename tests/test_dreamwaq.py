@@ -146,8 +146,6 @@ def test_local_ground_height_on_stairs():
         "robot": SimpleNamespace(
             data=SimpleNamespace(
                 root_link_pos_w=SimpleNamespace(torch=torch.tensor([[0.0, 0.0, -0.3]])),
-                body_link_pos_w=SimpleNamespace(torch=torch.tensor([[[0.0, 0.0, -0.7], [0.0, 0.0, -1.02]]])),
-                body_link_quat_w=SimpleNamespace(torch=torch.tensor([[[0.0, 0.0, 0.0, 1.0]]]).expand(1, 2, 4)),
             )
         ),
         "height_scanner": scanner(-1.0, -1.0, -1.0),
@@ -156,8 +154,6 @@ def test_local_ground_height_on_stairs():
     }
     env = SimpleNamespace(scene=scene)
     sensor_names = ("left_foot_scanner", "right_foot_scanner")
-    args = (env, SceneEntityCfg("robot"), (0.0, 0.0, -0.04), sensor_names)
-    torch.testing.assert_close(mdp.foot_height(*args), torch.tensor([[0.06, 0.14]]))
     torch.testing.assert_close(
         mdp.terrain_scan(env, ("height_scanner", *sensor_names)),
         torch.tensor([[0.2, 0.2, 0.2, 0.0, 0.2, -1.0, 0.4, 0.6, 0.5]]),
@@ -165,7 +161,6 @@ def test_local_ground_height_on_stairs():
     assert not mdp.low_base(env, ("height_scanner",), 0.2).item()
     scene["height_scanner"].data.ray_hits_w.torch[0, 1, 2] = -0.4
     assert mdp.low_base(env, ("height_scanner",), 0.2).item()
-    torch.testing.assert_close(mdp.foot_height(*args), torch.tensor([[0.06, 0.14]]))
 
 
 @pytest.mark.parametrize("robot", ["Unitree-G1", "Unitree-G1-23DOF", "DR02"])

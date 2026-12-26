@@ -101,21 +101,23 @@ class DreamWaQCommandsCfg:
     base_velocity = mdp.UniformLevelVelocityCommandCfg(
         asset_name="robot",
         resampling_time_range=(10.0, 10.0),
-        rel_standing_envs=0.02,
+        rel_standing_envs=0.1,
         rel_heading_envs=1.0,
-        rel_lateral_envs=0.10,
+        rel_lateral_envs=0.0,
         rel_turning_envs=0.10,
-        heading_command=False,
+        heading_command=True,
         debug_vis=True,
         ranges=mdp.UniformLevelVelocityCommandCfg.Ranges(
             lin_vel_x=(-0.5, 0.5),
             lin_vel_y=(-0.5, 0.5),
             ang_vel_z=(-0.5, 0.5),
+            heading=(-math.pi, math.pi),
         ),
         limit_ranges=mdp.UniformLevelVelocityCommandCfg.Ranges(
             lin_vel_x=(-1.0, 1.0),
             lin_vel_y=(-1.0, 1.0),
             ang_vel_z=(-1.57, 1.57),
+            heading=(-math.pi, math.pi),
         ),
     )
 
@@ -142,10 +144,14 @@ class DreamWaQObservationsCfg:
         base_ang_vel = ObsTerm(
             func=mdp.imu_ang_vel_b,
             noise=Unoise(n_min=-0.2, n_max=0.2),
+            delay_min_lag=0,
+            delay_max_lag=1,
         )
         projected_gravity = ObsTerm(
             func=mdp.projected_gravity,
             noise=Unoise(n_min=-0.05, n_max=0.05),
+            delay_min_lag=0,
+            delay_max_lag=1,
         )
         velocity_commands = ObsTerm(
             func=mdp.generated_commands,
@@ -155,12 +161,16 @@ class DreamWaQObservationsCfg:
             func=mdp.joint_pos_rel,
             params={"asset_cfg": SceneEntityCfg("robot", joint_names=[".*"], preserve_order=True)},
             noise=Unoise(n_min=-0.01, n_max=0.01),
+            delay_min_lag=0,
+            delay_max_lag=1
         )
         joint_vel_rel = ObsTerm(
             func=mdp.joint_vel_rel,
             params={"asset_cfg": SceneEntityCfg("robot", joint_names=[".*"], preserve_order=True)},
             scale=0.05,
             noise=Unoise(n_min=-1.5, n_max=1.5),
+            delay_min_lag=0,
+            delay_max_lag=1
         )
         last_action = ObsTerm(
             func=mdp.last_action,
@@ -219,14 +229,6 @@ class DreamWaQObservationsCfg:
         )
 
         # Privileged foot observations, ordered left then right.
-        foot_height = ObsTerm(
-            func=mdp.foot_height,
-            params={
-                "asset_cfg": SceneEntityCfg("robot", preserve_order=True),
-                "offset": MISSING,
-                "sensor_names": ("left_foot_scanner", "right_foot_scanner"),
-            },
-        )
         foot_air_time = ObsTerm(
             func=mdp.FootAirTime,
             params={
@@ -283,6 +285,17 @@ class DreamWaQEventsCfg:
             "asset_cfg": SceneEntityCfg("robot", body_names=".*"),
             "mass_distribution_params": (-1.0, 3.0),
             "operation": "add",
+        },
+    )
+    actuator_gains = EventTerm(
+        func=mdp.randomize_actuator_gains,
+        mode="startup",
+        params={
+            "asset_cfg": SceneEntityCfg("robot"),
+            "stiffness_distribution_params": (0.8, 1.2),
+            "damping_distribution_params": (0.8, 1.2),
+            "operation": "scale",
+            "distribution": "uniform",
         },
     )
 
@@ -358,7 +371,7 @@ class DreamWaQCurriculumCfg:
             "command_name": "base_velocity",
             "velocity_linear": {
                 "start_step": 0,
-                "during_steps": 5000 * 24,
+                "during_steps": 2000 * 24,
             },
         },
     )

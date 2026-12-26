@@ -65,8 +65,6 @@ class UnitreeG123DreamWaQEnvCfg(DreamWaQEnvCfg):
         self.observations.critic.joint_pos_rel.params["asset_cfg"].joint_names = self.joint_names
         self.observations.critic.joint_vel_rel.params["asset_cfg"].joint_names = self.joint_names
 
-        self.observations.critic.foot_height.params["asset_cfg"].body_names = self.foot_body_names
-        self.observations.critic.foot_height.params["offset"] = self.sole_offset
         self.observations.critic.foot_air_time.params["sensor_cfg"].body_names = self.foot_body_names
         self.observations.critic.foot_contact.params["sensor_cfg"].body_names = self.foot_body_names
         self.observations.critic.foot_contact_forces.params["sensor_cfg"].body_names = self.foot_body_names

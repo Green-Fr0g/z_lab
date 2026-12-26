@@ -23,7 +23,7 @@ from z_lab.tasks.locomotion.mdp import (  # noqa: F401
     upright,
 )
 
-from .observations import foot_height, terrain_scan  # noqa: F401
+from .observations import terrain_scan  # noqa: F401
 from .physics import DreamWaQPhysicsCfg  # noqa: F401
 from .rewards import FeetSwingHeight, feet_clearance  # noqa: F401
 from .terminations import low_base  # noqa: F401
