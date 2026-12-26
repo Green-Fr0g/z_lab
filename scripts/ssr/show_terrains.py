@@ -9,7 +9,7 @@ from isaaclab.sim import PreviewSurfaceCfg, SimulationCfg, SimulationContext
 from isaaclab.terrains import TerrainImporterCfg
 from isaaclab_newton.physics import NewtonCfg, XPBDSolverCfg
 
-from z_lab.tasks.ssr.terrains import SSR_TERRAINS_CFG
+from z_lab.tasks.ssr.terrains import SSR_TERRAINS_CFG, SSRTerrainImporter
 
 
 def main() -> None:
@@ -30,6 +30,7 @@ def main() -> None:
     sim_cfg = SimulationCfg(physics=NewtonCfg(solver_cfg=XPBDSolverCfg()))
     scene_cfg = InteractiveSceneCfg(num_envs=1, env_spacing=0.0)
     scene_cfg.terrain = TerrainImporterCfg(
+        class_type=SSRTerrainImporter,
         prim_path="/World/ground",
         terrain_type="generator",
         terrain_generator=SSR_TERRAINS_CFG.copy(),
@@ -53,6 +54,8 @@ def main() -> None:
         sim.set_camera_view(eye, target)
         sim.reset()
         print(f"SSR terrain grid: {scene.terrain.terrain_origins.shape[:2]} (levels, columns)")
+        height_map = scene.terrain.height_map
+        print(f"Height map: {tuple(height_map.heights.shape)}, {height_map.resolution} m per cell")
         steps = 0
         while sim.is_running() and (args.max_steps is None or steps < args.max_steps):
             sim.step()

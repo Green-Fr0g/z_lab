@@ -4,6 +4,7 @@ from isaaclab.terrains import SubTerrainBaseCfg, TerrainGeneratorCfg
 from isaaclab.utils import configclass
 
 from . import mesh_terrains
+from .importer import SSRTerrainGenerator
 
 
 @configclass
@@ -43,6 +44,7 @@ class PlatformTerrainCfg(SubTerrainBaseCfg):
 
 
 SSR_TERRAINS_CFG = TerrainGeneratorCfg(
+    class_type=SSRTerrainGenerator,
     seed=0,
     curriculum=True,
     size=(8.0, 4.0),
