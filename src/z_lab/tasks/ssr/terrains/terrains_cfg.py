@@ -1,10 +1,27 @@
 """SSR training terrain dimensions and difficulty ranges from Appendix A.1."""
 
-from isaaclab.terrains import SubTerrainBaseCfg, TerrainGeneratorCfg
+from isaaclab.terrains import (
+    HfRandomUniformTerrainCfg,
+    MeshPlaneTerrainCfg,
+    SubTerrainBaseCfg,
+    TerrainGeneratorCfg,
+)
 from isaaclab.utils import configclass
 
 from . import mesh_terrains
 from .importer import SSRTerrainGenerator
+
+
+@configclass
+class FlatTerrainCfg(MeshPlaneTerrainCfg):
+    proportion: float = 0.1
+
+
+@configclass
+class RoughTerrainCfg(HfRandomUniformTerrainCfg):
+    noise_range: tuple[float, float] = (0.02, 0.10)
+    noise_step: float = 0.02
+    border_width: float = 0.1
 
 
 @configclass
@@ -55,9 +72,11 @@ SSR_TERRAINS_CFG = TerrainGeneratorCfg(
         "slope_down": SlopeTerrainCfg(proportion=0.1, descending=True),
         "stairs_up": StairsTerrainCfg(proportion=0.1),
         "stairs_down": StairsTerrainCfg(proportion=0.1, descending=True),
-        "discrete": DiscreteTerrainCfg(proportion=0.2),
-        "gap": GapTerrainCfg(proportion=0.2),
+        "discrete": DiscreteTerrainCfg(proportion=0.1),
+        "gap": GapTerrainCfg(proportion=0.1),
         "platform_up": PlatformTerrainCfg(proportion=0.1),
         "platform_down": PlatformTerrainCfg(proportion=0.1, descending=True),
+        "flat": FlatTerrainCfg(proportion=0.1),
+        "rough": RoughTerrainCfg(proportion=0.1),
     },
 )

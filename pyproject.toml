@@ -32,6 +32,7 @@ importers = ["isaaclab[importers]==3.0.0"]
 isaacsim = ["isaaclab[isaacsim]==3.0.0"]
 leapp = ["isaaclab[leapp]==3.0.0"]
 mimic = ["isaaclab[mimic]==3.0.0"]
+ssr = ["z-lab-ssr"]
 superamp = ["z-lab-superamp"]
 supermimic = ["z-lab-supermimic"]
 ov = ["isaaclab[ov]==3.0.0"]
@@ -89,6 +90,7 @@ override-dependencies = [
 "ovphysx" = { index = "pypi-public" }
 "ovrtx" = { index = "pypi-public" }
 "ovstage" = { index = "pypi-public" }
+"z-lab-ssr" = { path = "src/algorithms/ssr", editable = true }
 "z-lab-superamp" = { path = "src/algorithms/superamp", editable = true }
 "z-lab-supermimic" = { path = "src/algorithms/supermimic", editable = true }
 "torch" = { index = "pytorch-cu130" }

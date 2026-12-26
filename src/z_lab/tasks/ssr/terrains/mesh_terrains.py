@@ -13,7 +13,7 @@ if TYPE_CHECKING:
 
 
 NUM_LEVELS = 20
-BASE_THICKNESS = 0.10
+BASE_THICKNESS = 0.60
 
 
 def _level_value(difficulty: float, limits: tuple[float, float]) -> float:

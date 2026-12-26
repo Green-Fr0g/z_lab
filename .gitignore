@@ -17,7 +17,8 @@ wandb/
 /src/z_lab/tasks/mimic/config/*/motion/dance.npz
 **/dance.npz
 
-
+/assets/motions/ssr/
 .vscode/
 
 pyrightconfig.json
+imgui.ini

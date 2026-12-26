@@ -1,0 +1,18 @@
+[build-system]
+requires = ["uv_build>=0.12.6,<0.13"]
+build-backend = "uv_build"
+
+[project]
+name = "z-lab-ssr"
+version = "0.1.0"
+description = "SSR humanoid traversal algorithms for z_lab."
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "rsl-rl-lib==5.5.1",
+    "tensordict>=0.7",
+    "torch>=2.11",
+]
+
+[tool.uv.build-backend]
+module-name = "ssr"
+module-root = ""
