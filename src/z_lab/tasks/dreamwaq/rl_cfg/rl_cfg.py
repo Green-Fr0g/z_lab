@@ -36,12 +36,3 @@ class RslRlDreamWaQPpoAlgorithmCfg(RslRlPpoAlgorithmCfg):
 
     class_name: str = "rsl_rl.algorithms.dreamwaq_ppo:DreamWaQPPO"
     """The algorithm class resolved by the runner."""
-
-    adaptive_bootstrap: bool = True
-    """Whether to use episode returns to adjust how often the actor receives estimated base velocity."""
-
-    bootstrap_min_coverage: float = 0.5
-    """Minimum fraction of environments that must complete an episode before updating the sampling probability."""
-
-    bootstrap_ramp_steps: int = 50
-    """Mean episode length in control steps at which the sampling probability cap reaches one."""

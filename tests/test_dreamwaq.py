@@ -4,7 +4,6 @@ from types import SimpleNamespace
 
 import pytest
 import torch
-from rsl_rl.algorithms import DreamWaQPPO
 from rsl_rl.models import DreamWaQVAE
 from rsl_rl.runners import OnPolicyRunner
 from tensordict import TensorDict
@@ -38,7 +37,6 @@ def test_dreamwaq_update_and_blind_export(tmp_path):
     alg.optimizer.register_step_pre_hook(lambda opt, *args: rates.append(tuple(g["lr"] for g in opt.param_groups)))
     with torch.inference_mode():
         for step in range(3):
-            alg.boot_probability.fill_(float(step > 0))
             alg.act(obs)
             done = torch.full((4,), step == 2)
             obs = obs.clone()
@@ -47,12 +45,9 @@ def test_dreamwaq_update_and_blind_export(tmp_path):
         alg.compute_returns(obs)
         rollout = alg.storage.observations.flatten(0, 1)
         torch.testing.assert_close(rollout["policy"], rollout["encoder"][:, -1])
-        torch.testing.assert_close(rollout["context"][:4, :3], rollout["decoder_velocity"][:4])
         sampled = alg.encoder(rollout["encoder"], stochastic_output=True, noise=rollout["noise"])
-        context = alg._apply_bootstrap(rollout, sampled)
-        torch.testing.assert_close(context, rollout["context"])
-        torch.testing.assert_close(context[4:, :3], sampled[4:, :3])
-        alg.actor(rollout.copy().set("context", context), stochastic_output=True)
+        torch.testing.assert_close(rollout["context"], sampled)
+        alg.actor(rollout.copy().set("context", sampled), stochastic_output=True)
         log_prob = alg.actor.get_output_log_prob(alg.storage.actions.flatten(0, 1))
         torch.testing.assert_close(log_prob.flatten(), alg.storage.actions_log_prob.flatten())
     losses = alg.update()
@@ -67,15 +62,17 @@ def test_dreamwaq_update_and_blind_export(tmp_path):
         "reconstruction",
         "context_kl",
         "autoencoder",
-        "boot_probability",
     }
-    assert losses["boot_probability"] == pytest.approx(3 / 50)
     assert losses["autoencoder"] == pytest.approx(sum(losses[k] for k in ("velocity", "reconstruction", "context_kl")))
     for module, before in zip((alg.actor, alg.critic, alg.encoder), initial, strict=True):
         assert not torch.equal(next(module.parameters()), before)
 
     checkpoint = str(tmp_path / "model.pt")
     runner.save(checkpoint)
+    saved = torch.load(checkpoint, weights_only=True)
+    assert "boot_probability" not in saved
+    saved["boot_probability"] = torch.tensor(0.0)
+    torch.save(saved, checkpoint)
     policy = runner.get_inference_policy()
     blind = obs.select("policy")
     expected = policy(blind)
@@ -211,32 +208,3 @@ def test_dreamwaq_training_defaults(robot):
     assert env.rewards.action_rate_l2.weight == -0.01
     assert runner.actor.distribution_cfg.init_std == 0.5
     assert runner.encoder.beta == 0.01
-
-
-def test_adaboot_limits_short_or_unsuccessful_episodes():
-    alg = SimpleNamespace(
-        last_returns=torch.zeros(8),
-        last_lengths=torch.zeros(8),
-        is_multi_gpu=False,
-        bootstrap_min_coverage=0.5,
-        bootstrap_ramp_steps=50,
-        boot_probability=torch.tensor(0.0),
-    )
-    alg.last_returns[:3] = 1
-    alg.last_lengths[:3] = 100
-    DreamWaQPPO._update_boot_probability(alg)
-    assert alg.boot_probability.item() == 0
-    alg.last_returns[3] = 1
-    alg.last_lengths[3] = 100
-    DreamWaQPPO._update_boot_probability(alg)
-    assert alg.boot_probability.item() == 1
-    alg.last_returns[:2] = 3
-    DreamWaQPPO._update_boot_probability(alg)
-    assert alg.boot_probability.item() == pytest.approx(1 - torch.tanh(torch.tensor(0.5)).item())
-    alg.last_lengths[:4] = 5
-    DreamWaQPPO._update_boot_probability(alg)
-    assert alg.boot_probability.item() == pytest.approx(0.1)
-    for reward in (-1, 0):
-        alg.last_returns[:4] = reward
-        DreamWaQPPO._update_boot_probability(alg)
-        assert alg.boot_probability.item() == 0

@@ -24,9 +24,6 @@ class DreamWaQPPO(PPO):
         critic: MLPModel,
         storage: RolloutStorage,
         encoder_cfg: dict,
-        adaptive_bootstrap: bool = True,
-        bootstrap_min_coverage: float = 0.5,
-        bootstrap_ramp_steps: int = 50,
         **ppo_cfg: Any,
     ) -> None:
         """Add the estimator to the PPO optimizer and its adaptive learning rate schedule."""
@@ -39,74 +36,26 @@ class DreamWaQPPO(PPO):
         self.optimizer.add_param_group({"params": self.encoder.parameters()})
         self.policy = _DreamWaQPolicy(actor, self.encoder)
 
-        # Keep the latest completed return per environment, including episodes spanning rollouts.
-        if not 0 <= bootstrap_min_coverage <= 1 or bootstrap_ramp_steps < 1:
-            raise ValueError("AdaBoot requires coverage in [0, 1] and a positive ramp length.")
-        self.adaptive_bootstrap = adaptive_bootstrap
-        self.bootstrap_min_coverage = bootstrap_min_coverage
-        self.bootstrap_ramp_steps = bootstrap_ramp_steps
-        self.episode_returns = torch.zeros(storage.num_envs, device=self.device)
-        self.last_returns = torch.zeros_like(self.episode_returns)
-        self.episode_lengths = torch.zeros_like(self.episode_returns)
-        self.last_lengths = torch.zeros_like(self.episode_returns)
-        self.boot_probability = torch.tensor(0.0 if adaptive_bootstrap else 1.0, device=self.device)
-
     @torch.no_grad()
     def act(self, obs: TensorDict) -> torch.Tensor:
         """Cache the exact sampled context used to compute the behavior log probability."""
         history = obs["policy"]
         noise = torch.randn(history.shape[0], self.encoder.latent_dim, device=history.device, dtype=history.dtype)
-        context = self.encoder(history, stochastic_output=True, noise=noise)
-        use_estimate = torch.rand_like(context[:, :1]) < self.boot_probability
         rollout = obs.copy()
         rollout["policy"] = history[:, -1]
         rollout["encoder"] = history
         rollout["noise"] = noise
-        rollout["use_estimate"] = use_estimate
-        rollout["context"] = self._apply_bootstrap(rollout, context)
+        rollout["context"] = self.encoder(history, stochastic_output=True, noise=noise)
         return super().act(rollout)
-
-    @staticmethod
-    def _apply_bootstrap(obs: TensorDict, context: torch.Tensor) -> torch.Tensor:
-        """Select the actor velocity without replacing the estimate used for supervision."""
-        velocity = torch.where(obs["use_estimate"], context[:, :3], obs["decoder_velocity"])
-        return torch.cat((velocity, context[:, 3:]), dim=-1)
 
     def process_env_step(
         self, obs: TensorDict, rewards: torch.Tensor, dones: torch.Tensor, extras: dict[str, torch.Tensor]
     ) -> None:
         """Attach the real successor before PPO writes the transition to storage."""
         done = dones.view(-1).bool()
-        if self.adaptive_bootstrap:
-            self.episode_returns.add_(rewards.view(-1))
-            self.last_returns.copy_(torch.where(done, self.episode_returns, self.last_returns))
-            self.episode_lengths.add_(1)
-            self.last_lengths.copy_(torch.where(done, self.episode_lengths, self.last_lengths))
-            self.episode_lengths.masked_fill_(done, 0)
-            self.episode_returns.masked_fill_(done, 0)
         self.transition.observations["next_policy"] = obs["policy"][:, -1]
         self.transition.observations["valid"] = ~done[:, None]
         super().process_env_step(obs, rewards, dones, extras)
-
-    @torch.no_grad()
-    def _update_boot_probability(self) -> None:
-        """Limit Eq. (8) when similar returns come from short or unsuccessful episodes."""
-        returns = self.last_returns
-        lengths = self.last_lengths
-        stats = torch.stack(((lengths > 0).sum(), returns.sum(), returns.square().sum(), lengths.sum()))
-        num_envs = returns.numel()
-        if self.is_multi_gpu:
-            torch.distributed.all_reduce(stats)
-            num_envs *= self.gpu_world_size
-        count, total, squares, steps = stats.unbind()
-        divisor = count.clamp_min(1)
-        mean = total / divisor
-        variance = (squares / divisor - mean.square()).clamp_min(0)
-        cv = variance.sqrt() / mean.clamp_min(1e-8)
-        cap = steps / divisor / self.bootstrap_ramp_steps
-        probability = torch.where(mean > 0, torch.minimum(1 - cv.tanh(), cap), 0.0)
-        ready = count >= max(2, num_envs * self.bootstrap_min_coverage)
-        self.boot_probability.copy_(torch.where(ready, probability, self.boot_probability))
 
     def update(self) -> dict[str, float]:
         """Optimize PPO and estimator losses together on the same shuffled rollout."""
@@ -118,7 +67,7 @@ class DreamWaQPPO(PPO):
             context, mean, logvar = self.encoder(
                 obs["encoder"], stochastic_output=True, noise=obs["noise"], return_posterior=True
             )
-            obs["context"] = self._apply_bootstrap(obs, context)
+            obs["context"] = context
             self.actor(obs, stochastic_output=True)
             log_prob = self.actor.get_output_log_prob(batch.actions)
             entropy = self.actor.output_entropy.mean()
@@ -198,9 +147,6 @@ class DreamWaQPPO(PPO):
         count = self.num_learning_epochs * self.num_mini_batches
         result = {name: total.item() / count for name, total in totals.items()}
         result.setdefault("autoencoder", 0.0)
-        if self.adaptive_bootstrap:
-            self._update_boot_probability()
-            result["boot_probability"] = self.boot_probability.item()
         return result
 
     def train_mode(self) -> None:
@@ -218,11 +164,10 @@ class DreamWaQPPO(PPO):
         return self.policy
 
     def save(self) -> dict:
-        """Include the estimator, its optimizer and the current AdaBoot probability."""
+        """Include the estimator alongside the PPO state."""
         return {
             **super().save(),
             "encoder_state_dict": self.encoder.state_dict(),
-            "boot_probability": self.boot_probability.clone(),
         }
 
     def load(self, loaded_dict: dict, load_cfg: dict | None, strict: bool) -> bool:
@@ -230,8 +175,6 @@ class DreamWaQPPO(PPO):
         iteration = super().load(loaded_dict, load_cfg, strict)
         if load_cfg is None or load_cfg.get("encoder", load_cfg.get("actor")):
             self.encoder.load_state_dict(loaded_dict["encoder_state_dict"], strict=strict)
-            if self.adaptive_bootstrap:
-                self.boot_probability.copy_(loaded_dict["boot_probability"])
         return iteration
 
     def broadcast_parameters(self) -> None:
@@ -255,8 +198,7 @@ class DreamWaQPPO(PPO):
         rollout["next_policy"] = torch.zeros_like(current)
         rollout["context"] = current.new_zeros(env.num_envs, 3 + cfg["encoder"]["latent_dim"])
         rollout["noise"] = current.new_zeros(env.num_envs, cfg["encoder"]["latent_dim"])
-        rollout["use_estimate"] = current.new_zeros(env.num_envs, 1, dtype=torch.bool)
-        rollout["valid"] = torch.zeros_like(rollout["use_estimate"])
+        rollout["valid"] = current.new_zeros(env.num_envs, 1, dtype=torch.bool)
         cfg = {
             **cfg,
             "algorithm": {**cfg["algorithm"], "encoder_cfg": cfg["encoder"]},
