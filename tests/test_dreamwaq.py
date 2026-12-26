@@ -14,6 +14,9 @@ from isaaclab_rl.rsl_rl.utils import check_rsl_rl_version, handle_deprecated_rsl
 
 from isaaclab_tasks.utils import load_cfg_from_registry
 
+from z_lab.assets.robots.dr02 import DR02_ACTION_SCALE
+from z_lab.assets.robots.g1 import G1_ACTION_SCALE
+from z_lab.assets.robots.g1_23 import G1_23DOF_ACTION_SCALE
 from z_lab.tasks.dreamwaq import mdp
 
 
@@ -214,13 +217,18 @@ def test_encoder_losses(normalize):
         assert encoder.obs_normalizer.count.item() == 4
 
 
-@pytest.mark.parametrize("robot", ["Unitree-G1", "Unitree-G1-23DOF", "DR02"])
-def test_dreamwaq_training_defaults(robot):
+@pytest.mark.parametrize(
+    ("robot", "action_scale"),
+    [("Unitree-G1", G1_ACTION_SCALE), ("Unitree-G1-23DOF", G1_23DOF_ACTION_SCALE), ("DR02", DR02_ACTION_SCALE)],
+)
+def test_dreamwaq_training_defaults(robot, action_scale):
     task = f"ZLab-DreamWaQ-{robot}"
     env = load_cfg_from_registry(task, "env_cfg_entry_point")
     runner = load_cfg_from_registry(task, "rsl_rl_cfg_entry_point")
     assert env.observations.policy.history_length == 5
     assert not env.observations.policy.flatten_history_dim
+    assert env.actions.joint_position.scale == action_scale
+    assert set(env.actions.joint_position.joint_names) == action_scale.keys()
     assert env.rewards.action_smoothness_l2.weight == -0.01
     assert env.rewards.gait.weight == 0.5
     assert env.rewards.feet_orientation.weight == -1.0

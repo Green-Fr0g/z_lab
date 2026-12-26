@@ -129,7 +129,7 @@ class DreamWaQActionsCfg:
     joint_position = mdp.JointPositionActionCfg(
         asset_name="robot",
         joint_names=[".*"],
-        scale=0.25,
+        scale=MISSING,
         preserve_order=True,
         use_default_offset=True,
     )
