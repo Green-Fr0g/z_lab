@@ -30,7 +30,7 @@ def terrain_levels_ssr(
     expected = speed.abs() * steps * env.step_dt
     progress = (cmd.robot.data.root_pos_w.torch[env_ids, 0] - cmd.start_x_w[env_ids]) * speed.sign()
     slow = (expected >= min_command_distance) & (progress < move_down_ratio * expected)
-    failed = done.terminated[env_ids] | done.get_term("outside_tile")[env_ids]
+    failed = done.terminated[env_ids]
     move_up = active & done.get_term("terrain_complete")[env_ids] & ~failed
     move_down = active & ~move_up & (failed | (done.get_term("time_out")[env_ids] & slow))
 

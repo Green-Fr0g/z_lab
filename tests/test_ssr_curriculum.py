@@ -6,6 +6,7 @@ from unittest.mock import Mock
 import pytest
 import torch
 
+from isaaclab.managers import TerminationManager
 from isaaclab.terrains import TerrainImporter
 
 from z_lab.tasks.ssr import mdp
@@ -100,7 +101,12 @@ def test_finish_lines_and_bounds(env):
     cmd = env.command_manager.get_term("base_velocity")
     cmd.forward_velocity_w[1:8] = 1
     pos = cmd.robot.data.root_pos_w.torch
-    params = TerminationsCfg().terrain_complete.params
+    cfg = TerminationsCfg()
+    cfg.bad_orientation = cfg.base_contact = cfg.foot_in_gap = None
+    env.max_episode_length = 100
+    env.episode_length_buf = torch.zeros(10, dtype=torch.long)
+    env.termination_manager = TerminationManager(cfg, env)
+    params = cfg.terrain_complete.params
     assert not mdp.terrain_complete(env, **params).any()
     # Both slopes spawn at x=4, the other obstacles at x=1.
     pos[0, 0] -= 2.99
@@ -115,11 +121,17 @@ def test_finish_lines_and_bounds(env):
     cmd.forward_velocity_w[:2].neg_()
     cmd.forward_velocity_w[2] = 0
     assert not mdp.terrain_complete(env, **params)[:3].any()
-    assert not mdp.outside_tile(env).any()
+    assert not mdp.outside_tile(env, "base_velocity", False).any()
     pos[0, 0] -= 1.0
     pos[3, 1] += 2.0
     pos[8, 0] += 1.0
-    assert mdp.outside_tile(env).nonzero().flatten().tolist() == [0, 3, 8]
+    pos[9, 1] -= 2.0
+    env.episode_length_buf[3] = env.max_episode_length
+    done = env.termination_manager
+    done.compute()
+    assert done.terminated.nonzero().flatten().tolist() == [0, 3]
+    assert done.get_term("outside_omni").nonzero().flatten().tolist() == [8, 9]
+    assert done.time_outs.nonzero().flatten().tolist() == [4, 5, 6, 7, 8, 9]
 
 
 def test_ankle_drop_only_on_gap_columns(env):
@@ -138,12 +150,11 @@ def test_progression_on_episode_end(env):
     cmd.is_standing_env[5] = True
     cmd.robot.data.root_pos_w.torch[1, 0] += 1.2  # Wrong direction on reverse slope.
     cmd.robot.data.root_pos_w.torch[4, 0] += 0.5  # Exactly half of one metre.
-    terms = {key: torch.zeros(10, dtype=torch.bool) for key in ("time_out", "terrain_complete", "outside_tile")}
+    terms = {key: torch.zeros(10, dtype=torch.bool) for key in ("time_out", "terrain_complete")}
     terms["terrain_complete"][[0, 6, 7]] = True
     terms["time_out"][1:6] = True
-    terms["outside_tile"][[7, 8]] = True
     failed = torch.zeros(10, dtype=torch.bool)
-    failed[6] = True
+    failed[[6, 7]] = True
     env.termination_manager = SimpleNamespace(
         dones=torch.ones_like(failed), terminated=failed, get_term=terms.__getitem__
     )
