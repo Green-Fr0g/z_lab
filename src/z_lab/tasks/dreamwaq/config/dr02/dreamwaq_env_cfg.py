@@ -88,10 +88,11 @@ class DR02DreamWaQEnvCfg(DreamWaQEnvCfg):
         self.rewards.joint_vel.weight = -0.001
         self.rewards.joint_acc.weight = -2.5e-7
         self.rewards.dof_pos_limits.weight = -1.0
-        self.rewards.action_rate_l2.weight = -0.01
+        self.rewards.action_smoothness_l2.weight = -0.01
 
         # Foot motion and landing
-        # self.rewards.gait.weight = 0.5
+        self.rewards.gait.weight = 0.5
+        self.rewards.feet_orientation.weight = -1.0
         self.rewards.foot_clearance.weight = -2.0
         self.rewards.foot_swing_height.weight = -0.25
         self.rewards.foot_slip.weight = -0.1
@@ -106,6 +107,11 @@ class DR02DreamWaQEnvCfg(DreamWaQEnvCfg):
 
         self.rewards.pose.params["asset_cfg"].joint_names = self.joint_names
         self.rewards.pose.params["joint_std"] = [self.joint_std[name] for name in self.joint_names]
+
+        self.rewards.gait.params["sensor_cfg"].body_names = self.foot_body_names
+
+        self.rewards.feet_orientation.params["asset_cfg"].body_names = self.foot_body_names
+        self.rewards.feet_orientation.params["sensor_cfg"].body_names = self.foot_body_names
 
         self.rewards.foot_clearance.params["asset_cfg"].body_names = self.foot_body_names
         self.rewards.foot_clearance.params["offset"] = self.sole_offset

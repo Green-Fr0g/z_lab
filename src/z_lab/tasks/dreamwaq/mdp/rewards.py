@@ -1,7 +1,8 @@
-"""Locomotion foot rewards adapted to local terrain height (Z-MJ and MJLab, Apache-2.0)."""
+"""DreamWaQ action and foot rewards, with terrain terms adapted from Z-MJ and MJLab (Apache-2.0)."""
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
@@ -13,6 +14,79 @@ from isaaclab.utils.math import matrix_from_quat
 
 if TYPE_CHECKING:
     from isaaclab.envs import ManagerBasedRLEnv
+
+
+class ActionSmoothnessL2(ManagerTermBase):
+    """Penalize the squared second difference of consecutive policy actions."""
+
+    def __init__(self, cfg: RewardTermCfg, env: ManagerBasedRLEnv):
+        super().__init__(cfg, env)
+        self.previous_previous_action = torch.zeros_like(env.action_manager.action)
+        self.action_count = torch.zeros(env.num_envs, dtype=torch.long, device=env.device)
+
+    def reset(self, env_ids: Sequence[int] | torch.Tensor | slice | None = None) -> None:
+        index_fill_(self.previous_previous_action, env_ids, 0.0)
+        index_fill_(self.action_count, env_ids, 0)
+
+    def __call__(self, env: ManagerBasedRLEnv) -> torch.Tensor:
+        actions = env.action_manager
+        second_difference = actions.action - 2.0 * actions.prev_action + self.previous_previous_action
+        self.previous_previous_action.copy_(actions.prev_action)
+        self.action_count.add_(1)
+        return second_difference.square().sum(dim=1) * (self.action_count >= 3)
+
+
+def feet_gait(
+    env: ManagerBasedRLEnv,
+    period: float,
+    offset: list[float],
+    sensor_cfg: SceneEntityCfg,
+    threshold: float = 0.5,
+    command_name: str | None = None,
+) -> torch.Tensor:
+    """Reward agreement between the stance phase and the sensor's contact state."""
+    sensor = env.scene.sensors[sensor_cfg.name]
+    contact = sensor.data.current_contact_time.torch[:, sensor_cfg.body_ids] > 0
+    phase = ((env.episode_length_buf * env.step_dt) % period / period).unsqueeze(1)
+    phases = (phase + phase.new_tensor(offset)) % 1.0
+    reward = ((phases < threshold) == contact).float().sum(dim=1)
+    if command_name is not None:
+        command = env.command_manager.get_command(command_name)
+        reward *= command.norm(dim=1) > 0.1
+    return reward
+
+
+def feet_orientation(
+    env: ManagerBasedRLEnv,
+    asset_cfg: SceneEntityCfg,
+    sensor_cfg: SceneEntityCfg,
+    sensor_names: tuple[str, ...],
+    min_force: float,
+    max_residual: float,
+    tolerance: float,
+) -> torch.Tensor:
+    """Align loaded soles to a local plane, rejecting missing rays and stair edges."""
+    hits = torch.stack([env.scene[name].data.ray_hits_w.torch for name in sensor_names], dim=1)
+    valid = torch.isfinite(hits).all(dim=(-2, -1))
+    hits = torch.where(valid[..., None, None], hits, 0.0)
+    # Least-squares fit z = ax + by to centered world-frame grid hits.
+    x, y, z = (hits - hits.mean(dim=-2, keepdim=True)).unbind(-1)
+    xx, yy, xy = x.square().sum(-1), y.square().sum(-1), (x * y).sum(-1)
+    xz, yz = (x * z).sum(-1), (y * z).sum(-1)
+    det = xx * yy - xy.square()
+    a = (yy * xz - xy * yz) / det.clamp_min(1e-9)
+    b = (xx * yz - xy * xz) / det.clamp_min(1e-9)
+    residual = (z - a.unsqueeze(-1) * x - b.unsqueeze(-1) * y).abs().amax(-1)
+    normal = torch.nn.functional.normalize(torch.stack((-a, -b, torch.ones_like(a)), dim=-1), dim=-1)
+    quat = env.scene[asset_cfg.name].data.body_link_quat_w.torch[:, asset_cfg.body_ids]
+    sole_normal = matrix_from_quat(quat)[..., :, 2]
+    alignment = (normal * sole_normal).sum(-1)
+    contact = env.scene[sensor_cfg.name].data
+    forces = contact.net_forces_w_history.torch[:, : env.cfg.decimation, sensor_cfg.body_ids, 2]
+    internal = contact.force_matrix_w_history.torch[:, : env.cfg.decimation, sensor_cfg.body_ids, :, 2].sum(-1)
+    loaded = (forces - internal).amin(dim=1) > min_force
+    support = valid & (det > 1e-9) & (residual <= max_residual) & loaded
+    return torch.where(support, (math.cos(tolerance) - alignment).clamp_min(0.0), 0.0).sum(-1)
 
 
 def feet_clearance(

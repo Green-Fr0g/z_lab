@@ -436,12 +436,35 @@ class DreamWaQRewardsCfg:
         func=mdp.joint_pos_limits,
         weight=0.0,
     )
-    action_rate_l2 = RewTerm(
-        func=mdp.action_rate_l2,
+    action_smoothness_l2 = RewTerm(
+        func=mdp.ActionSmoothnessL2,
         weight=0.0,
     )
 
     # Foot motion and landing
+    gait = RewTerm(
+        func=mdp.feet_gait,
+        weight=0.0,
+        params={
+            "period": 0.8,
+            "offset": [0.0, 0.5],
+            "threshold": 0.55,
+            "command_name": "base_velocity",
+            "sensor_cfg": SceneEntityCfg("contact_forces", preserve_order=True),
+        },
+    )
+    feet_orientation = RewTerm(
+        func=mdp.feet_orientation,
+        weight=0.0,
+        params={
+            "asset_cfg": SceneEntityCfg("robot", body_names=MISSING, preserve_order=True),
+            "sensor_cfg": SceneEntityCfg("contact_forces", body_names=MISSING, preserve_order=True),
+            "sensor_names": ("left_foot_scanner", "right_foot_scanner"),
+            "min_force": 40.0,
+            "max_residual": 0.015,
+            "tolerance": math.radians(5.0),
+        },
+    )
     foot_clearance = RewTerm(
         func=mdp.feet_clearance,
         weight=0.0,

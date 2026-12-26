@@ -8,7 +8,7 @@ from rsl_rl.models import DreamWaQVAE
 from rsl_rl.runners import OnPolicyRunner
 from tensordict import TensorDict
 
-from isaaclab.managers import SceneEntityCfg
+from isaaclab.managers import RewardTermCfg, SceneEntityCfg
 
 from isaaclab_rl.rsl_rl.utils import check_rsl_rl_version, handle_deprecated_rsl_rl_cfg
 
@@ -136,6 +136,27 @@ def test_actor_updates_encoder_even_when_all_transitions_are_terminal():
     assert all(p.grad is None for p in alg.encoder.decoder.parameters())
 
 
+def test_action_smoothness_uses_three_actions_from_the_same_episode():
+    actions = SimpleNamespace(action=torch.zeros(2, 1), prev_action=torch.zeros(2, 1))
+    env = SimpleNamespace(action_manager=actions, num_envs=2, device="cpu")
+    term = mdp.ActionSmoothnessL2(RewardTermCfg(func=mdp.ActionSmoothnessL2, weight=-0.01), env)
+
+    def step(first, second):
+        actions.prev_action.copy_(actions.action)
+        actions.action[:, 0] = torch.tensor([first, second])
+        return term(env)
+
+    torch.testing.assert_close(step(1.0, 1.0), torch.tensor([0.0, 0.0]))
+    torch.testing.assert_close(step(2.0, 2.0), torch.tensor([0.0, 0.0]))
+    torch.testing.assert_close(step(3.0, 4.0), torch.tensor([0.0, 1.0]))
+
+    term.reset(torch.tensor([0]))
+    actions.action[0] = 0.0
+    torch.testing.assert_close(step(-2.0, 8.0), torch.tensor([0.0, 4.0]))
+    torch.testing.assert_close(step(0.0, 12.0), torch.tensor([0.0, 0.0]))
+    torch.testing.assert_close(step(4.0, 16.0), torch.tensor([4.0, 0.0]))
+
+
 def test_local_ground_height_on_stairs():
     def scanner(*heights):
         hits = torch.zeros(1, len(heights), 3)
@@ -200,6 +221,38 @@ def test_dreamwaq_training_defaults(robot):
     runner = load_cfg_from_registry(task, "rsl_rl_cfg_entry_point")
     assert env.observations.policy.history_length == 5
     assert not env.observations.policy.flatten_history_dim
-    assert env.rewards.action_rate_l2.weight == -0.01
+    assert env.rewards.action_smoothness_l2.weight == -0.01
+    assert env.rewards.gait.weight == 0.5
+    assert env.rewards.feet_orientation.weight == -1.0
     assert runner.actor.distribution_cfg.init_std == 0.5
     assert runner.encoder.beta == 0.01
+
+
+def test_foot_orientation_on_slope_contact_and_steps():
+    x, y = torch.meshgrid(torch.linspace(-0.075, 0.075, 6), torch.linspace(-0.045, 0.045, 4), indexing="ij")
+    hits = torch.stack([x, y, 0.5 * x], dim=-1).reshape(1, 24, 3)
+    angle = -torch.atan(torch.tensor(0.5)) / 2
+    quat = torch.tensor([[[0.0, 0.0, 0.0, 1.0], [0.0, angle.sin(), 0.0, angle.cos()]]])
+    force = torch.zeros(1, 4, 2, 3)
+    force[..., 2] = 100.0
+    scene = {
+        "robot": SimpleNamespace(data=SimpleNamespace(body_link_quat_w=SimpleNamespace(torch=quat))),
+        "contact": SimpleNamespace(
+            data=SimpleNamespace(
+                net_forces_w_history=SimpleNamespace(torch=force),
+                force_matrix_w_history=SimpleNamespace(torch=torch.zeros(1, 4, 2, 1, 3)),
+            )
+        ),
+        "left": SimpleNamespace(data=SimpleNamespace(ray_hits_w=SimpleNamespace(torch=hits))),
+        "right": SimpleNamespace(data=SimpleNamespace(ray_hits_w=SimpleNamespace(torch=hits.clone()))),
+    }
+    env = SimpleNamespace(scene=scene, cfg=SimpleNamespace(decimation=4))
+    args = (env, SceneEntityCfg("robot"), SceneEntityCfg("contact"), ("left", "right"), 40.0, 0.015, 0.0)
+    assert mdp.feet_orientation(*args).item() == pytest.approx(1 - 1 / 1.25**0.5, abs=1e-6)
+    force[:, 0, 0, 2] = 0
+    assert mdp.feet_orientation(*args).item() < 1e-6
+    force[:, 0, 0, 2] = 100
+    hits[:, :12, 2] += 0.2
+    assert mdp.feet_orientation(*args).item() < 1e-6
+    hits[:, 0, 2] = torch.inf
+    assert mdp.feet_orientation(*args).item() < 1e-6
