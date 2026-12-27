@@ -12,11 +12,13 @@ from isaaclab.managers import ObservationTermCfg as ObsTerm
 from isaaclab.managers import SceneEntityCfg
 from isaaclab.managers import TerminationTermCfg as DoneTerm
 from isaaclab.scene import InteractiveSceneCfg
-from isaaclab.sensors import ContactSensorCfg, MultiMeshRayCasterCameraCfg
+from isaaclab.sensors import ContactSensorCfg, MultiMeshRayCasterCameraCfg, patterns
 from isaaclab.terrains import TerrainImporterCfg
 from isaaclab.utils import configclass
 from isaaclab.utils.assets import ISAACLAB_NUCLEUS_DIR
 from isaaclab.utils.noise import UniformNoiseCfg as Unoise
+
+from z_lab.tasks.amp.amp_env_cfg import AmpObservationsCfg
 
 from . import mdp
 from .terrains import SSR_TERRAINS_CFG, SSRTerrainImporter
@@ -45,7 +47,30 @@ class SceneCfg(InteractiveSceneCfg):
     )
 
     robot: ArticulationCfg = MISSING
-    depth_camera: MultiMeshRayCasterCameraCfg = MISSING
+    # The robot configuration supplies the waist link and camera translation.
+    depth_camera = MultiMeshRayCasterCameraCfg(
+        prim_path=MISSING,
+        mesh_prim_paths=[
+            "/World/ground",  # Mesh 0 is terrain. All remaining meshes belong to the robot.
+            MultiMeshRayCasterCameraCfg.RaycastTargetCfg(
+                prim_expr="{ENV_REGEX_NS}/Robot/[^/]+/visuals", track_mesh_transforms=True
+            ),
+        ],
+        update_mesh_ids=True,
+        offset=MultiMeshRayCasterCameraCfg.OffsetCfg(
+            pos=MISSING, rot=(0.0, math.sin(math.radians(25)), 0.0, math.cos(math.radians(25))), convention="world"
+        ),
+        pattern_cfg=patterns.PinholeCameraPatternCfg(
+            width=64,
+            height=36,
+            focal_length=1.0,
+            horizontal_aperture=2 * math.tan(math.radians(87) / 2),
+            vertical_aperture=2 * math.tan(math.radians(58) / 2),
+        ),
+        data_types=["distance_to_image_plane"],
+        max_distance=3.0,
+        depth_clipping_behavior="max",
+    )
 
     contact_forces = ContactSensorCfg(
         prim_path="{ENV_REGEX_NS}/Robot/.*",
@@ -163,7 +188,6 @@ class ObservationsCfg:
         joint_vel_rel = ObsTerm(
             func=mdp.joint_vel_rel,
             params={"asset_cfg": SceneEntityCfg("robot", joint_names=MISSING, preserve_order=True)},
-            scale=0.05,
             noise=Unoise(n_min=-1.5, n_max=1.5),
         )
         last_action = ObsTerm(func=mdp.last_action)
@@ -174,7 +198,137 @@ class ObservationsCfg:
             self.history_length = 5
             self.flatten_history_dim = False
 
+    @configclass
+    class DepthCfg(ObsGroup):
+        """Single camera frame in metres, shaped (N, 1, 36, 36)."""
+
+        depth_image = ObsTerm(
+            func=mdp.DepthImage,
+            params={
+                "sensor_cfg": SceneEntityCfg("depth_camera"),
+                "crop": (0, 0, 14, 14),  # top, bottom, left, right
+                "depth_range": (0.1, 3.0),
+                "noise_std": 0.1,  # Self-occluded pixels only, Table 10.
+            },
+        )
+
+        def __post_init__(self):
+            self.enable_corruption = True
+            self.concatenate_terms = True
+
+    @configclass
+    class CriticCfg(ObsGroup):
+        """All three critics receive the Table 12 state plus AMP body poses.
+
+        Sections highlight each objective's features, without restricting critic inputs.
+        Dimensions assume 21 controlled joints and B selected AMP bodies.
+        """
+
+        # ── Task critic V_l (r_l) · command tracking and robot state [0:75] ──
+        base_lin_vel = ObsTerm(func=mdp.base_lin_vel)
+        base_ang_vel = ObsTerm(func=mdp.imu_ang_vel_b)
+        projected_gravity = ObsTerm(func=mdp.projected_gravity)
+        velocity_commands = ObsTerm(
+            func=mdp.generated_commands,
+            params={"command_name": "base_velocity"},
+        )
+        joint_pos_rel = ObsTerm(
+            func=mdp.joint_pos_rel,
+            params={"asset_cfg": SceneEntityCfg("robot", joint_names=MISSING, preserve_order=True)},
+        )
+        joint_vel_rel = ObsTerm(
+            func=mdp.joint_vel_rel,
+            params={"asset_cfg": SceneEntityCfg("robot", joint_names=MISSING, preserve_order=True)},
+        )
+        last_action = ObsTerm(func=mdp.last_action)
+
+        # ── Motion style critic V_s (r_s) · gait and limb coordination (20 + 9B) ──
+        feet_lin_vel = ObsTerm(
+            func=mdp.BodyPoint,
+            params={
+                "asset_cfg": SceneEntityCfg("robot", body_names=MISSING, preserve_order=True),
+                "offset": MISSING,
+                "velocity": True,
+            },
+        )
+        feet_contact = ObsTerm(
+            func=mdp.foot_contact,
+            params={"sensor_cfg": SceneEntityCfg("contact_forces", body_names=MISSING, preserve_order=True)},
+        )
+        hands_pos = ObsTerm(
+            func=mdp.BodyPoint,
+            params={
+                "asset_cfg": SceneEntityCfg("robot", body_names=MISSING, preserve_order=True),
+                "offset": (0.0, 0.0, 0.0),
+            },
+        )
+        feet_pos = ObsTerm(
+            func=mdp.BodyPoint,
+            params={"asset_cfg": SceneEntityCfg("robot", body_names=MISSING, preserve_order=True), "offset": MISSING},
+        )
+
+        body_pos_b = ObsTerm(
+            func=mdp.robot_body_pos_b,
+            params={
+                "anchor_cfg": SceneEntityCfg("robot", body_names=MISSING, preserve_order=True),
+                "body_cfg": SceneEntityCfg("robot", body_names=MISSING, preserve_order=True),
+            },
+        )
+        body_ori_b = ObsTerm(
+            func=mdp.robot_body_ori_b,
+            params={
+                "anchor_cfg": SceneEntityCfg("robot", body_names=MISSING, preserve_order=True),
+                "body_cfg": SceneEntityCfg("robot", body_names=MISSING, preserve_order=True),
+            },
+        )
+
+        # ── Foothold guidance critic V_f (r_f) · terrain and local support (280) ──
+        base_height_map = ObsTerm(
+            func=mdp.HeightMap,
+            params={"asset_cfg": SceneEntityCfg("robot"), "shape": (18, 10), "spacing": 0.1, "offset": (0.0, 0.0, 0.0)},
+        )
+        feet_height_map = ObsTerm(
+            func=mdp.HeightMap,
+            params={
+                "asset_cfg": SceneEntityCfg("robot", body_names=MISSING, preserve_order=True),
+                "shape": (10, 5),
+                "spacing": 0.025,
+                "offset": MISSING,
+            },
+        )
+
+        def __post_init__(self):
+            self.enable_corruption = False
+            self.concatenate_terms = True
+            self.history_length = 0
+
+    @configclass
+    class FootholdCfg(ObsGroup):
+        """World-frame data for labeling future contacts in the rollout."""
+
+        base_pose_w = ObsTerm(func=mdp.base_pose_w)
+        feet_pos_w = ObsTerm(
+            func=mdp.BodyPoint,
+            params={
+                "asset_cfg": SceneEntityCfg("robot", body_names=MISSING, preserve_order=True),
+                "offset": MISSING,
+                "world": True,
+            },
+        )
+        feet_contact = ObsTerm(
+            func=mdp.foot_contact,
+            params={"sensor_cfg": SceneEntityCfg("contact_forces", body_names=MISSING, preserve_order=True)},
+        )
+
+        def __post_init__(self):
+            self.enable_corruption = False
+            self.concatenate_terms = True
+
     policy: PolicyCfg = PolicyCfg()
+    depth: DepthCfg = DepthCfg()
+    critic: CriticCfg = CriticCfg()
+    foothold: FootholdCfg = FootholdCfg()
+    amp: AmpObservationsCfg.AmpCfg = AmpObservationsCfg.AmpCfg()
 
 
 @configclass

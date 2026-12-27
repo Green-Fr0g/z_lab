@@ -96,6 +96,25 @@ def test_observation_order_and_clean_critic():
         assert group.feet_contact.params["sensor_cfg"].preserve_order
 
 
+def test_critic_amp_body_poses_in_anchor_frame():
+    critic = ObservationsCfg().critic
+    # The anchor faces world +Y. The second body shares its orientation.
+    yaw = [0.0, 0.0, 0.5**0.5, 0.5**0.5]
+    data = SimpleNamespace(
+        body_link_pos_w=SimpleNamespace(torch=torch.tensor([[[1.0, 2.0, 0.0], [1.0, 3.0, 0.0], [2.0, 2.0, 0.0]]])),
+        body_link_quat_w=SimpleNamespace(torch=torch.tensor([[yaw, yaw, [0.0, 0.0, 0.0, 1.0]]])),
+    )
+    env = SimpleNamespace(num_envs=1, scene={"robot": SimpleNamespace(data=data)})
+    for term in (critic.body_pos_b, critic.body_ori_b):
+        assert term.params["body_cfg"].preserve_order
+        term.params["anchor_cfg"].body_ids = [0]
+        term.params["body_cfg"].body_ids = [2, 1]
+    pos = critic.body_pos_b.func(env, **critic.body_pos_b.params)
+    ori = critic.body_ori_b.func(env, **critic.body_ori_b.params)
+    torch.testing.assert_close(pos, torch.tensor([[0.0, -1.0, 0.0, 1.0, 0.0, 0.0]]))
+    torch.testing.assert_close(ori, torch.tensor([[0.0, 1.0, -1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0]]))
+
+
 def test_yaw_aligned_height_maps():
     def query(xy):
         height = xy[..., 0]
