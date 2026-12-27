@@ -5,8 +5,9 @@ from dataclasses import MISSING
 
 import isaaclab.sim as sim_utils
 from isaaclab.assets import ArticulationCfg, AssetBaseCfg
-from isaaclab.envs.mdp import JointPositionActionCfg, bad_orientation, illegal_contact
+from isaaclab.envs.mdp import bad_orientation, illegal_contact
 from isaaclab.managers import CurriculumTermCfg as CurrTerm
+from isaaclab.managers import EventTermCfg as EventTerm
 from isaaclab.managers import ObservationGroupCfg as ObsGroup
 from isaaclab.managers import ObservationTermCfg as ObsTerm
 from isaaclab.managers import SceneEntityCfg
@@ -93,7 +94,8 @@ class SceneCfg(InteractiveSceneCfg):
 class ActionsCfg:
     """Apply scaled offsets from the default pose in each robot's policy joint order."""
 
-    joint_position = JointPositionActionCfg(
+    joint_position = mdp.DelayedJointPositionActionCfg(
+        delay_range=(0, 2),
         asset_name="robot",
         joint_names=MISSING,
         scale=MISSING,
@@ -329,6 +331,108 @@ class ObservationsCfg:
     critic: CriticCfg = CriticCfg()
     foothold: FootholdCfg = FootholdCfg()
     amp: AmpObservationsCfg.AmpCfg = AmpObservationsCfg.AmpCfg()
+
+
+@configclass
+class EventsCfg:
+    """SSR dynamics and depth sensing randomization (Table 10)."""
+
+    # Startup
+    physics_material = EventTerm(
+        func=mdp.randomize_rigid_body_material,
+        mode="startup",
+        params={
+            "asset_cfg": SceneEntityCfg("robot", body_names=".*_ankle_(roll|x)_link"),
+            "static_friction_range": (0.2, 1.25),
+            "dynamic_friction_range": (0.2, 1.25),
+            "restitution_range": (0.0, 0.0),
+            "num_buckets": 64,
+            "make_consistent": True,
+        },
+    )
+    add_base_mass = EventTerm(
+        func=mdp.randomize_rigid_body_mass,
+        mode="startup",
+        params={
+            "asset_cfg": SceneEntityCfg("robot", body_names="pelvis|base_link|body"),
+            "mass_distribution_params": (-2.0, 10.0),
+            "operation": "add",
+        },
+    )
+    link_mass = EventTerm(
+        func=mdp.randomize_rigid_body_mass,
+        mode="startup",
+        params={
+            "asset_cfg": SceneEntityCfg("robot", body_names="(?!(pelvis|base_link|body)$).*"),
+            "mass_distribution_params": (0.9, 1.1),
+            "operation": "scale",
+        },
+    )
+    base_com = EventTerm(
+        func=mdp.randomize_rigid_body_com,
+        mode="startup",
+        params={
+            "asset_cfg": SceneEntityCfg("robot", body_names="pelvis|base_link|body"),
+            "com_range": {axis: (-0.1, 0.1) for axis in "xyz"},
+        },
+    )
+    link_com = EventTerm(
+        func=mdp.randomize_rigid_body_com,
+        mode="startup",
+        params={
+            "asset_cfg": SceneEntityCfg("robot", body_names="(?!(pelvis|base_link|body)$).*"),
+            "com_range": {axis: (-0.01, 0.01) for axis in "xyz"},
+        },
+    )
+    motor_strength = EventTerm(
+        func=mdp.RandomizeMotorStrength,
+        mode="startup",
+        params={"asset_cfg": SceneEntityCfg("robot"), "strength_range": (0.8, 1.2)},
+    )
+    actuator_gains = EventTerm(
+        func=mdp.randomize_actuator_gains,
+        mode="startup",
+        params={
+            "asset_cfg": SceneEntityCfg("robot"),
+            "stiffness_distribution_params": (0.9, 1.1),
+            "damping_distribution_params": (0.9, 1.1),
+            "operation": "scale",
+        },
+    )
+    depth_camera = EventTerm(
+        func=mdp.randomize_depth_camera,
+        mode="startup",
+        params={
+            "sensor_cfg": SceneEntityCfg("depth_camera"),
+            "position_range": (-0.01, 0.01),
+            "rotation_range": (-math.radians(1), math.radians(1)),
+            "fov_range": (-math.radians(1), math.radians(1)),
+        },
+    )
+
+    # Reset
+    reset_base = EventTerm(
+        func=mdp.ResetBase,
+        mode="reset",
+        params={
+            "asset_cfg": SceneEntityCfg("robot"),
+            "yaw_range": (0.0, 0.0),
+            "omni_yaw_range": (-math.pi, math.pi),
+        },
+    )
+    reset_robot_joints = EventTerm(
+        func=mdp.reset_joints_by_scale,
+        mode="reset",
+        params={"position_range": (1.0, 1.0), "velocity_range": (0.0, 0.0)},
+    )
+
+    # Interval
+    push_robot = EventTerm(
+        func=mdp.push_by_setting_velocity,
+        mode="interval",
+        interval_range_s=(12.0, 12.0),
+        params={"velocity_range": {"x": (-0.4, 0.4), "y": (-0.4, 0.4)}},
+    )
 
 
 @configclass
