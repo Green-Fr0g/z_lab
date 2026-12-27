@@ -5,7 +5,7 @@ from dataclasses import MISSING
 
 import isaaclab.sim as sim_utils
 from isaaclab.assets import ArticulationCfg, AssetBaseCfg
-from isaaclab.envs.mdp import JointPositionActionCfg, bad_orientation, illegal_contact, time_out
+from isaaclab.envs.mdp import JointPositionActionCfg, bad_orientation, illegal_contact
 from isaaclab.managers import CurriculumTermCfg as CurrTerm
 from isaaclab.managers import ObservationGroupCfg as ObsGroup
 from isaaclab.managers import ObservationTermCfg as ObsTerm
@@ -179,16 +179,18 @@ class ObservationsCfg:
 
 @configclass
 class TerminationsCfg:
-    """Truncate completed traversals and stop on unsafe states."""
+    """Episode boundaries for SSR traversal.
 
-    time_out = DoneTerm(func=time_out, time_out=True)
-    terrain_complete = DoneTerm(
-        func=mdp.terrain_complete,
-        time_out=True,
-        params={"command_name": "base_velocity", "finish_margin": 1.0},
+    Ordering matters: Isaac Lab evaluates terms in definition order and suppresses
+    value-bootstrapping only for the first ``terminated`` flag it sees, so hard
+    failures must come before soft truncations.
+    """
+
+    # ── hard failures (terminated=True, no bootstrap) ────────────────────────
+    bad_orientation = DoneTerm(
+        func=bad_orientation,
+        params={"limit_angle": 0.7},
     )
-    outside_tile = DoneTerm(func=mdp.outside_tile, time_out=True)
-    bad_orientation = DoneTerm(func=bad_orientation, params={"limit_angle": 0.7})
     base_contact = DoneTerm(
         func=illegal_contact,
         params={
@@ -200,6 +202,23 @@ class TerminationsCfg:
         func=mdp.FootInGap,
         params={"asset_cfg": SceneEntityCfg("robot", body_names=".*_ankle_(roll|x)_link"), "depth": 0.1},
     )
+    outside_obstacle = DoneTerm(
+        func=mdp.outside_tile,
+        params={"command_name": "base_velocity", "omni": False},
+    )
+
+    # ── soft truncations (time_out=True, value bootstrap applied) ────────────
+    outside_omni = DoneTerm(
+        func=mdp.outside_tile,
+        params={"command_name": "base_velocity", "omni": True},
+        time_out=True,
+    )
+    terrain_complete = DoneTerm(
+        func=mdp.terrain_complete,
+        params={"command_name": "base_velocity", "finish_margin": 1.0},
+        time_out=True,
+    )
+    time_out = DoneTerm(func=mdp.episode_timeout, time_out=True)
 
 
 @configclass
