@@ -5,11 +5,13 @@ from dataclasses import MISSING
 
 import isaaclab.sim as sim_utils
 from isaaclab.assets import ArticulationCfg, AssetBaseCfg
+from isaaclab.envs import ManagerBasedRLEnvCfg
 from isaaclab.envs.mdp import bad_orientation, illegal_contact
 from isaaclab.managers import CurriculumTermCfg as CurrTerm
 from isaaclab.managers import EventTermCfg as EventTerm
 from isaaclab.managers import ObservationGroupCfg as ObsGroup
 from isaaclab.managers import ObservationTermCfg as ObsTerm
+from isaaclab.managers import RewardTermCfg as RewTerm
 from isaaclab.managers import SceneEntityCfg
 from isaaclab.managers import TerminationTermCfg as DoneTerm
 from isaaclab.scene import InteractiveSceneCfg
@@ -20,6 +22,7 @@ from isaaclab.utils.assets import ISAACLAB_NUCLEUS_DIR
 from isaaclab.utils.noise import UniformNoiseCfg as Unoise
 
 from z_lab.tasks.amp.amp_env_cfg import AmpObservationsCfg
+from z_lab.tasks.locomotion.mdp.physics import SimplePhysicsCfg
 
 from . import mdp
 from .terrains import SSR_TERRAINS_CFG, SSRTerrainImporter
@@ -393,6 +396,16 @@ class ObservationsCfg:
             self.enable_corruption = False
             self.concatenate_terms = True
 
+    @configclass
+    class AmpTerrainCfg(ObsGroup):
+        """Keep routing metadata separate from the raw frame consumed by AMPFeature."""
+
+        terrain_column = ObsTerm(func=mdp.terrain_column)
+
+        def __post_init__(self):
+            self.enable_corruption = False
+            self.concatenate_terms = True
+
     policy: PolicyCfg = PolicyCfg()
     depth: DepthCfg = DepthCfg()
     critic_task: TaskCriticCfg = TaskCriticCfg()
@@ -401,6 +414,7 @@ class ObservationsCfg:
     foothold: FootholdCfg = FootholdCfg()
     foothold_label: FootholdLabelCfg = FootholdLabelCfg()
     amp: AmpObservationsCfg.AmpCfg = AmpObservationsCfg.AmpCfg()
+    amp_terrain: AmpTerrainCfg = AmpTerrainCfg()
 
 
 @configclass
@@ -506,6 +520,133 @@ class EventsCfg:
 
 
 @configclass
+class RewardsCfg:
+    """Locomotion reward r_l for critic_task (advantage weight 1.0, Tables 6–7)."""
+
+    # ── Velocity tracking ──
+    track_lin_vel_xy_exp = RewTerm(
+        func=mdp.track_lin_vel_xy_exp, weight=1.0, params={"command_name": "base_velocity", "std": 0.5}
+    )
+    track_ang_vel_z_exp = RewTerm(
+        func=mdp.track_ang_vel_z_exp, weight=0.8, params={"command_name": "base_velocity", "std": 0.5}
+    )
+
+    # ── Base stability ──
+    orientation_exp = RewTerm(func=mdp.orientation_exp, weight=0.5, params={"std": 0.1})
+    ang_vel_xy_exp = RewTerm(func=mdp.ang_vel_xy_exp, weight=0.25, params={"std": 0.5})
+    base_height_exp = RewTerm(func=mdp.base_height_exp, weight=0.4, params={"target_height": 0.68, "std": 0.1})
+
+    # ── Action smoothness ──
+    action_rate_l2 = RewTerm(func=mdp.action_rate_l2, weight=-0.12)
+    action_smoothness_l2 = RewTerm(func=mdp.ActionSmoothness, weight=-0.06)
+
+    # ── Joint regularization (controlled joints only) ──
+    joint_vel_l2 = RewTerm(
+        func=mdp.joint_vel_l2,
+        weight=-0.96,
+        params={"asset_cfg": SceneEntityCfg("robot", joint_names=MISSING, preserve_order=True)},
+    )
+    joint_torque_l2 = RewTerm(
+        func=mdp.joint_torque_l2,
+        weight=-0.6,
+        params={"asset_cfg": SceneEntityCfg("robot", joint_names=MISSING, preserve_order=True)},
+    )
+    joint_deviation_l1 = RewTerm(
+        func=mdp.joint_deviation_l1,
+        weight=-1.8,
+        params={"asset_cfg": SceneEntityCfg("robot", joint_names=MISSING, preserve_order=True)},
+    )
+    joint_pos_limits = RewTerm(
+        func=mdp.joint_pos_limits,
+        weight=-1.5,
+        params={"asset_cfg": SceneEntityCfg("robot", joint_names=MISSING, preserve_order=True)},
+    )
+    joint_vel_limits = RewTerm(
+        func=mdp.joint_vel_limits,
+        weight=-6.0,
+        params={"asset_cfg": SceneEntityCfg("robot", joint_names=MISSING, preserve_order=True)},
+    )
+    joint_torque_limits = RewTerm(
+        func=mdp.joint_torque_limits,
+        weight=-6.0,
+        params={"asset_cfg": SceneEntityCfg("robot", joint_names=MISSING, preserve_order=True)},
+    )
+    stand_still = RewTerm(
+        func=mdp.stand_still,
+        weight=-0.12,
+        params={
+            "asset_cfg": SceneEntityCfg("robot", joint_names=MISSING, preserve_order=True),
+            "command_name": "base_velocity",
+            "command_threshold": 0.15,
+        },
+    )
+
+    # ── Gait and contact ──
+    single_support = RewTerm(
+        func=mdp.SingleSupport,
+        weight=0.2,
+        params={
+            "sensor_cfg": SceneEntityCfg("contact_forces", body_names=MISSING, preserve_order=True),
+            "command_name": "base_velocity",
+            "command_threshold": 0.15,
+            "support_window": 0.2,
+        },
+    )
+    feet_impact_velocity = RewTerm(
+        func=mdp.FeetContactVelocity,
+        weight=-1.3,
+        params={
+            "asset_cfg": SceneEntityCfg("robot", body_names=MISSING, preserve_order=True),
+            "sensor_cfg": SceneEntityCfg("contact_forces", body_names=MISSING, preserve_order=True),
+            "offset": MISSING,
+            "vertical": True,
+        },
+    )
+    feet_slip = RewTerm(
+        func=mdp.FeetContactVelocity,
+        weight=-0.2,
+        params={
+            "asset_cfg": SceneEntityCfg("robot", body_names=MISSING, preserve_order=True),
+            "sensor_cfg": SceneEntityCfg("contact_forces", body_names=MISSING, preserve_order=True),
+            "offset": MISSING,
+            "vertical": False,
+        },
+    )
+    feet_air_time = RewTerm(
+        func=mdp.feet_air_time,
+        weight=-2.0,
+        params={
+            "sensor_cfg": SceneEntityCfg("contact_forces", body_names=MISSING, preserve_order=True),
+            "target_air_time": 0.4,
+        },
+    )
+    feet_stumble = RewTerm(
+        func=mdp.feet_stumble,
+        weight=-2.0,
+        params={
+            "sensor_cfg": SceneEntityCfg("contact_forces", body_names=MISSING, preserve_order=True),
+            "stumble_ratio": 3.0,
+        },
+    )
+    feet_lateral_distance_exp = RewTerm(
+        func=mdp.FeetLateralDistance,
+        weight=0.08,
+        params={
+            "asset_cfg": SceneEntityCfg("robot", body_names=MISSING, preserve_order=True),
+            "offset": MISSING,
+            "min_distance": 0.22,
+            "std": math.sqrt(0.03),  # Table 6 uses a linear shortfall divided by std**2.
+        },
+    )
+
+    # ── Algorithm-side rewards (excluded from the environment reward sum) ──
+    # critic_foothold: imagined_foothold_guidance, term weight 1.0, advantage weight 0.25.
+    # r_f = exp(-sum(rho_tilde_i)**2 / std**2), std = 0.25. Continuous slopes have zero deficiency.
+    # critic_style: AMP, term weight 1.0, advantage weight 0.2.
+    # r_s = max(0, 1 - 0.25 * (D_i(psi_t) - 1)**2), using the terrain-specific discriminator.
+
+
+@configclass
 class TerminationsCfg:
     """Episode boundaries for SSR traversal.
 
@@ -557,3 +698,30 @@ class CurriculumCfg:
         func=mdp.terrain_levels_ssr,
         params={"command_name": "base_velocity", "min_command_distance": 1.0, "move_down_ratio": 0.5},
     )
+
+
+@configclass
+class SSREnvCfg(ManagerBasedRLEnvCfg):
+    """Shared SSR environment. Robot configurations supply the asset, camera mount and body selections."""
+
+    scene: SceneCfg = SceneCfg(num_envs=4096, env_spacing=2.5)
+    observations: ObservationsCfg = ObservationsCfg()
+    actions: ActionsCfg = ActionsCfg()
+    commands: CommandsCfg = CommandsCfg()
+    events: EventsCfg = EventsCfg()
+    rewards: RewardsCfg = RewardsCfg()
+    terminations: TerminationsCfg = TerminationsCfg()
+    curriculum: CurriculumCfg = CurriculumCfg()
+
+    def __post_init__(self):
+        self.compute_final_obs = True
+        self.decimation = 4
+        self.episode_length_s = 20.0
+
+        self.sim.dt = 0.005
+        self.sim.render_interval = self.decimation
+        self.sim.physics = SimplePhysicsCfg()
+        self.sim.physics_material = self.scene.terrain.physics_material
+
+        self.scene.contact_forces.update_period = self.sim.dt
+        self.scene.depth_camera.update_period = self.sim.dt * self.decimation

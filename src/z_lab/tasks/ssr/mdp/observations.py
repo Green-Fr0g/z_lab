@@ -61,6 +61,11 @@ class DepthImage(ManagerTermBase):
         return depth.nan_to_num(nan=far, posinf=far, neginf=near).clamp_(near, far).unsqueeze(1)
 
 
+def terrain_column(env: ManagerBasedRLEnv) -> torch.Tensor:
+    """Return the assigned column index into terrain.column_names for AMP routing."""
+    return env.scene.terrain.terrain_types.unsqueeze(-1)
+
+
 def base_pose_w(env: ManagerBasedRLEnv) -> torch.Tensor:
     """Return root-link XYZ and XYZW quaternion for future contact labels."""
     return env.scene["robot"].data.root_link_pose_w.torch
