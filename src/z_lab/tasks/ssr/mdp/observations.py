@@ -106,11 +106,28 @@ class BodyPoint(ManagerTermBase):
         return value.flatten(1)
 
 
+class _HeightMapCache:
+    """One grid shared by observation terms in the same environment."""
+
+    def __init__(self):
+        self.step = -1
+        self.samples = None
+        self.reset_ids = None
+
+
 class HeightMap(ManagerTermBase):
     """Sample yaw-aligned terrain grids around the base or each sole from the shared raster."""
 
     def __init__(self, cfg: ObservationTermCfg, env: ManagerBasedRLEnv):
         super().__init__(cfg, env)
+        # SceneEntityCfg still has host IDs here, before the manager moves them to the device.
+        asset = cfg.params["asset_cfg"]
+        ids = asset.body_ids
+        bodies = None if asset.body_names is None else (ids if isinstance(ids, slice) else tuple(ids))
+        key = (asset.name, bodies, tuple(cfg.params["shape"]), cfg.params["spacing"], tuple(cfg.params["offset"]))
+        if not hasattr(env, "_ssr_height_maps"):
+            env._ssr_height_maps = {}
+        self._cache = env._ssr_height_maps.setdefault(key, _HeightMapCache())
         rows, cols = cfg.params["shape"]
         x = torch.arange(rows, device=env.device) - (rows - 1) / 2
         y = torch.arange(cols, device=env.device) - (cols - 1) / 2
@@ -126,13 +143,59 @@ class HeightMap(ManagerTermBase):
         spacing: float,
         offset: tuple[float, float, float],
     ) -> torch.Tensor:
+        relative, valid, _ = self._sample(env, asset_cfg)
+        return relative.masked_fill(~valid, 0.0).flatten(1)
+
+    def _sample(
+        self, env: ManagerBasedRLEnv, asset_cfg: SceneEntityCfg
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        cache = self._cache
+        step = env.common_step_counter
+        if cache.samples is None or cache.step != step:
+            cache.samples = self._query(env, asset_cfg, slice(None))
+            cache.step = step
+        elif cache.reset_ids is not None:
+            # Same-step autoreset: the terminal frame already sampled all environments.
+            ids = cache.reset_ids
+            for previous, current in zip(cache.samples, self._query(env, asset_cfg, ids), strict=True):
+                previous[ids] = current
+        cache.reset_ids = None
+        return cache.samples
+
+    def reset(self, env_ids=None) -> None:
+        cache = self._cache
+        if env_ids is None or isinstance(env_ids, slice):
+            cache.samples = None
+        elif cache.reset_ids is not None and cache.reset_ids is not env_ids:
+            # Multiple independent resets before the next read require a full refresh.
+            cache.samples = None
+        cache.reset_ids = env_ids
+
+    def _query(self, env: ManagerBasedRLEnv, asset_cfg: SceneEntityCfg, rows) -> tuple[torch.Tensor, ...]:
         data = env.scene[asset_cfg.name].data
         if asset_cfg.body_names is None:
-            pos, quat = data.root_link_pos_w.torch[:, None], data.root_link_quat_w.torch[:, None]
+            pos, quat = data.root_link_pos_w.torch[rows, None], data.root_link_quat_w.torch[rows, None]
         else:
-            pos = data.body_link_pos_w.torch[:, asset_cfg.body_ids]
-            quat = data.body_link_quat_w.torch[:, asset_cfg.body_ids]
+            pos = data.body_link_pos_w.torch[rows][:, asset_cfg.body_ids]
+            quat = data.body_link_quat_w.torch[rows][:, asset_cfg.body_ids]
         center = pos + quat_apply(quat, self._offset)
         points = center[:, :, None] + quat_apply_yaw(quat[:, :, None], self._grid)
-        height, valid, _ = env.scene.terrain.height_map.query(points[..., :2])
-        return (center[..., 2:3] - height).masked_fill(~valid, 0.0).flatten(1)
+        height, valid, gap = env.scene.terrain.height_map.query(points[..., :2])
+        return center[..., 2:3] - height, valid, gap
+
+
+class FeetSupportDeficiency(HeightMap):
+    """Unsupported fraction per sole (Eq. 2). Contact and slope gating belong to the reward."""
+
+    def __call__(
+        self,
+        env: ManagerBasedRLEnv,
+        asset_cfg: SceneEntityCfg,
+        shape: tuple[int, int],
+        spacing: float,
+        offset: tuple[float, float, float],
+        height_tolerance: float,
+    ) -> torch.Tensor:
+        relative, valid, gap = self._sample(env, asset_cfg)
+        supported = valid & ~gap & (relative < height_tolerance)
+        return (~supported).float().mean(dim=-1)

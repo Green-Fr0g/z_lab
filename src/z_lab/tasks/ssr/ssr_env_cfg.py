@@ -51,7 +51,7 @@ class SceneCfg(InteractiveSceneCfg):
     )
 
     robot: ArticulationCfg = MISSING
-    # The robot configuration supplies the waist link and camera translation.
+    # Robot configurations supply the camera mount and visible meshes.
     depth_camera = MultiMeshRayCasterCameraCfg(
         prim_path=MISSING,
         mesh_prim_paths=[
@@ -223,7 +223,7 @@ class ObservationsCfg:
 
     @configclass
     class TaskCriticCfg(ObsGroup):
-        """Task critic V_l. Command tracking and robot state (75 for 21 controlled joints)."""
+        """Task critic V_l. Command tracking and robot state."""
 
         base_lin_vel = ObsTerm(
             func=mdp.base_lin_vel
@@ -308,7 +308,7 @@ class ObservationsCfg:
     class FootholdCfg(ObsGroup):
         """Clean state for foothold prediction. The algorithm appends the current action."""
 
-        # ── Current proprioception (72 for 21 controlled joints) ──
+        # ── Current proprioception ──
         base_ang_vel = ObsTerm(
             func=mdp.imu_ang_vel_b
         )
@@ -397,6 +397,25 @@ class ObservationsCfg:
             self.concatenate_terms = True
 
     @configclass
+    class FeetSupportDeficiencyCfg(ObsGroup):
+        """Current sole support in the same foot order as foothold_label.feet_contact."""
+
+        feet_support_deficiency = ObsTerm(
+            func=mdp.FeetSupportDeficiency,
+            params={
+                "asset_cfg": SceneEntityCfg("robot", body_names=MISSING, preserve_order=True),
+                "shape": (10, 5),
+                "spacing": 0.025,
+                "offset": MISSING,
+                "height_tolerance": 0.025,
+            },
+        )
+
+        def __post_init__(self):
+            self.enable_corruption = False
+            self.concatenate_terms = True
+
+    @configclass
     class AmpTerrainCfg(ObsGroup):
         """Keep routing metadata separate from the raw frame consumed by AMPFeature."""
 
@@ -413,6 +432,7 @@ class ObservationsCfg:
     critic_foothold: FootholdCriticCfg = FootholdCriticCfg()
     foothold: FootholdCfg = FootholdCfg()
     foothold_label: FootholdLabelCfg = FootholdLabelCfg()
+    feet_support_deficiency: FeetSupportDeficiencyCfg = FeetSupportDeficiencyCfg()
     amp: AmpObservationsCfg.AmpCfg = AmpObservationsCfg.AmpCfg()
     amp_terrain: AmpTerrainCfg = AmpTerrainCfg()
 
@@ -509,6 +529,7 @@ class EventsCfg:
         mode="reset",
         params={"position_range": (1.0, 1.0), "velocity_range": (0.0, 0.0)},
     )
+
 
     # Interval
     push_robot = EventTerm(
@@ -725,3 +746,18 @@ class SSREnvCfg(ManagerBasedRLEnvCfg):
 
         self.scene.contact_forces.update_period = self.sim.dt
         self.scene.depth_camera.update_period = self.sim.dt * self.decimation
+
+    def play_mode(self) -> None:
+        super().play_mode()
+        self.scene.num_envs = min(self.scene.num_envs, self.scene.terrain.terrain_generator.num_cols)
+        self.actions.joint_position.delay_range = (0, 0)
+        self.curriculum.terrain_levels = None
+        self.events.push_robot = None
+        self.events.physics_material = None
+        self.events.add_base_mass = None
+        self.events.link_mass = None
+        self.events.base_com = None
+        self.events.link_com = None
+        self.events.motor_strength = None
+        self.events.actuator_gains = None
+        self.events.depth_camera = None

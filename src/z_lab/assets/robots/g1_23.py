@@ -114,6 +114,33 @@ G1_23DOF_DOF_ORDER = [
 ]
 G1_23DOF_AMP_DOF_ORDER = G1_23DOF_DOF_ORDER
 
+# SSR limb order with both wrist roll joints included.
+G1_23DOF_SSR_DOF_ORDER = [
+    "right_hip_pitch_joint",
+    "right_hip_roll_joint",
+    "right_hip_yaw_joint",
+    "right_knee_joint",
+    "right_ankle_pitch_joint",
+    "right_ankle_roll_joint",
+    "left_hip_pitch_joint",
+    "left_hip_roll_joint",
+    "left_hip_yaw_joint",
+    "left_knee_joint",
+    "left_ankle_pitch_joint",
+    "left_ankle_roll_joint",
+    "waist_yaw_joint",
+    "right_shoulder_pitch_joint",
+    "right_shoulder_roll_joint",
+    "right_shoulder_yaw_joint",
+    "right_elbow_joint",
+    "right_wrist_roll_joint",
+    "left_shoulder_pitch_joint",
+    "left_shoulder_roll_joint",
+    "left_shoulder_yaw_joint",
+    "left_elbow_joint",
+    "left_wrist_roll_joint",
+]
+
 G1_23DOF_ROOT_LINK_NAME = "pelvis"
 G1_23DOF_IMU_OFFSET = (0.04525, 0.0, -0.08339)  # pelvis/imu_in_pelvis in pelvis frame
 G1_23DOF_ANCHOR_LINK_NAME = "torso_link"

@@ -80,24 +80,69 @@ def test_clean_depth_needs_no_mesh_ids(camera_env):
 def test_observation_order_and_clean_critic():
     cfg = ObservationsCfg()
     assert cfg.policy.enable_corruption and cfg.policy.history_length == 5
-    assert not cfg.critic.enable_corruption and cfg.critic.history_length == 0
-    for group in (cfg.policy, cfg.critic):
+    for group in (cfg.critic_task, cfg.critic_style, cfg.critic_foothold):
+        assert group.concatenate_terms and not group.enable_corruption and group.history_length == 0
+    for group in (cfg.policy, cfg.critic_task, cfg.foothold):
         assert group.joint_pos_rel.params["asset_cfg"].preserve_order
         assert group.joint_vel_rel.params["asset_cfg"].preserve_order
     for term in (
-        cfg.critic.hands_pos,
-        cfg.critic.feet_pos,
-        cfg.critic.feet_lin_vel,
-        cfg.critic.feet_height_map,
-        cfg.foothold.feet_pos_w,
+        cfg.foothold.feet_pos,
+        cfg.foothold.feet_lin_vel,
+        cfg.critic_foothold.feet_height_map,
+        cfg.foothold_label.feet_pos_w,
     ):
         assert term.params["asset_cfg"].preserve_order
-    for group in (cfg.critic, cfg.foothold):
+    for group in (cfg.foothold, cfg.foothold_label):
         assert group.feet_contact.params["sensor_cfg"].preserve_order
 
 
+def test_foothold_inputs_and_label_layout():
+    from isaaclab.managers import ObservationTermCfg
+
+    cfg = ObservationsCfg()
+    for group in (cfg.foothold, cfg.foothold_label):
+        assert group.concatenate_terms and not group.enable_corruption and not group.history_length
+    inputs = [name for name, term in vars(cfg.foothold).items() if isinstance(term, ObservationTermCfg)]
+    labels = [name for name, term in vars(cfg.foothold_label).items() if isinstance(term, ObservationTermCfg)]
+    assert inputs == [
+        "base_ang_vel",
+        "projected_gravity",
+        "velocity_commands",
+        "joint_pos_rel",
+        "joint_vel_rel",
+        "last_action",
+        "base_lin_vel",
+        "feet_lin_vel",
+        "feet_contact",
+        "feet_pos",
+        "base_height_map",
+        "feet_height_map",
+    ]
+    assert labels == ["base_pose_w", "feet_pos_w", "feet_contact"]
+    assert cfg.foothold.base_height_map.params["shape"] == (18, 10)
+    assert cfg.foothold.feet_height_map.params["shape"] == (10, 5)
+    groups = {
+        "critic_task": ["base_lin_vel", *inputs[:6]],
+        "critic_style": ["joint_pos_rel", "body_pos_b", "body_ori_b"],
+        "critic_foothold": ["base_height_map", "feet_height_map"],
+    }
+    assert not hasattr(cfg, "critic")
+    for key, expected in groups.items():
+        group = getattr(cfg, key)
+        terms = {name: term for name, term in vars(group).items() if isinstance(term, ObservationTermCfg)}
+        assert list(terms) == expected
+        for name, term in terms.items():
+            if key == "critic_style" and name == "joint_pos_rel":
+                from isaaclab.envs.mdp import joint_pos
+
+                assert term.func is joint_pos
+            elif name in inputs:
+                assert getattr(cfg.foothold, name).func is term.func
+                assert getattr(cfg.foothold, name) is not term
+
+
 def test_critic_amp_body_poses_in_anchor_frame():
-    critic = ObservationsCfg().critic
+    critic = ObservationsCfg().critic_style
     # The anchor faces world +Y. The second body shares its orientation.
     yaw = [0.0, 0.0, 0.5**0.5, 0.5**0.5]
     data = SimpleNamespace(
@@ -132,12 +177,12 @@ def test_yaw_aligned_height_maps():
         body_link_pos_w=SimpleNamespace(torch=torch.tensor([[[0.0, 0.0, 0.1], [0.1, 0.0, 0.1]]])),
         body_link_quat_w=SimpleNamespace(torch=torch.tensor([[[0.0, 0.0, 0.0, 1.0]]]).expand(1, 2, 4)),
     )
-    env = SimpleNamespace(device="cpu", scene=Scene(robot=SimpleNamespace(data=data)))
-    base = cfg.critic.base_height_map
+    env = SimpleNamespace(device="cpu", common_step_counter=0, scene=Scene(robot=SimpleNamespace(data=data)))
+    base = cfg.critic_foothold.base_height_map
     heights = base.func(base, env)(env, **base.params).view(18, 10)
     torch.testing.assert_close(heights[0], torch.linspace(0.55, 1.45, 10))
     assert heights[-1, -1] == 0
-    feet = cfg.critic.feet_height_map
+    feet = cfg.critic_foothold.feet_height_map
     feet.params["asset_cfg"].body_names = ["r_foot", "l_foot"]
     feet.params["offset"] = (0.04, 0.0, -0.035)
     feet.params["asset_cfg"].body_ids = [1, 0]
@@ -162,11 +207,11 @@ def test_sole_velocity_and_ground_contact_order():
     env = SimpleNamespace(
         device="cpu", scene={"robot": SimpleNamespace(data=robot), "contact_forces": SimpleNamespace(data=forces)}
     )
-    vel = cfg.critic.feet_lin_vel
+    vel = cfg.foothold.feet_lin_vel
     vel.params["offset"] = (0.04, 0.0, 0.0)
     vel.params["asset_cfg"].body_ids = [1, 0]
     torch.testing.assert_close(vel.func(vel, env)(env, **vel.params), torch.tensor([[0.0, -0.08, 0.0, 0.0, 0.04, 0.0]]))
-    for group in (cfg.critic, cfg.foothold):
+    for group in (cfg.foothold, cfg.foothold_label):
         term = group.feet_contact
         term.params["sensor_cfg"].body_ids = [1, 0]
         torch.testing.assert_close(term.func(env, **term.params), torch.tensor([[1.0, 0.0]]))

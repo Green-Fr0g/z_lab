@@ -23,7 +23,15 @@ from .actions import DelayedJointPositionActionCfg
 from .commands import SSRVelocityCommand, SSRVelocityCommandCfg, TerrainVelocityRangeCfg
 from .curriculums import terrain_levels_ssr
 from .events import RandomizeMotorStrength, ResetBase, randomize_depth_camera
-from .observations import BodyPoint, DepthImage, HeightMap, base_lin_vel, base_pose_w, terrain_column
+from .observations import (
+    BodyPoint,
+    DepthImage,
+    FeetSupportDeficiency,
+    HeightMap,
+    base_lin_vel,
+    base_pose_w,
+    terrain_column,
+)
 from .rewards import (
     ActionSmoothness,
     FeetContactVelocity,
