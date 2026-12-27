@@ -2,6 +2,7 @@
 
 from isaaclab.envs.mdp import (
     generated_commands,
+    joint_pos,
     joint_pos_rel,
     joint_vel_rel,
     last_action,

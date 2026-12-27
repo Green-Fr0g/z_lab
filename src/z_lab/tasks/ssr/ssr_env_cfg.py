@@ -219,17 +219,18 @@ class ObservationsCfg:
             self.concatenate_terms = True
 
     @configclass
-    class CriticCfg(ObsGroup):
-        """All three critics receive the Table 12 state plus AMP body poses.
+    class TaskCriticCfg(ObsGroup):
+        """Task critic V_l. Command tracking and robot state (75 for 21 controlled joints)."""
 
-        Sections highlight each objective's features, without restricting critic inputs.
-        Dimensions assume 21 controlled joints and B selected AMP bodies.
-        """
-
-        # ── Task critic V_l (r_l) · command tracking and robot state [0:75] ──
-        base_lin_vel = ObsTerm(func=mdp.base_lin_vel)
-        base_ang_vel = ObsTerm(func=mdp.imu_ang_vel_b)
-        projected_gravity = ObsTerm(func=mdp.projected_gravity)
+        base_lin_vel = ObsTerm(
+            func=mdp.base_lin_vel
+        )
+        base_ang_vel = ObsTerm(
+            func=mdp.imu_ang_vel_b
+        )
+        projected_gravity = ObsTerm(
+            func=mdp.projected_gravity
+        )
         velocity_commands = ObsTerm(
             func=mdp.generated_commands,
             params={"command_name": "base_velocity"},
@@ -244,29 +245,17 @@ class ObservationsCfg:
         )
         last_action = ObsTerm(func=mdp.last_action)
 
-        # ── Motion style critic V_s (r_s) · gait and limb coordination (20 + 9B) ──
-        feet_lin_vel = ObsTerm(
-            func=mdp.BodyPoint,
-            params={
-                "asset_cfg": SceneEntityCfg("robot", body_names=MISSING, preserve_order=True),
-                "offset": MISSING,
-                "velocity": True,
-            },
-        )
-        feet_contact = ObsTerm(
-            func=mdp.foot_contact,
-            params={"sensor_cfg": SceneEntityCfg("contact_forces", body_names=MISSING, preserve_order=True)},
-        )
-        hands_pos = ObsTerm(
-            func=mdp.BodyPoint,
-            params={
-                "asset_cfg": SceneEntityCfg("robot", body_names=MISSING, preserve_order=True),
-                "offset": (0.0, 0.0, 0.0),
-            },
-        )
-        feet_pos = ObsTerm(
-            func=mdp.BodyPoint,
-            params={"asset_cfg": SceneEntityCfg("robot", body_names=MISSING, preserve_order=True), "offset": MISSING},
+        def __post_init__(self):
+            self.enable_corruption = False
+            self.concatenate_terms = True
+            self.history_length = 0
+
+    @configclass
+    class StyleCriticCfg(ObsGroup):
+        """Motion style critic V_s. Joint positions and AMP poses (one per joint and nine per body)."""
+        joint_pos_rel = ObsTerm(
+            func=mdp.joint_pos,
+            params={"asset_cfg": SceneEntityCfg("robot", joint_names=MISSING, preserve_order=True)},
         )
 
         body_pos_b = ObsTerm(
@@ -284,7 +273,15 @@ class ObservationsCfg:
             },
         )
 
-        # ── Foothold guidance critic V_f (r_f) · terrain and local support (280) ──
+        def __post_init__(self):
+            self.enable_corruption = False
+            self.concatenate_terms = True
+            self.history_length = 0
+
+    @configclass
+    class FootholdCriticCfg(ObsGroup):
+        """Foothold guidance critic V_f. Base and sole height maps (180 + 100)."""
+
         base_height_map = ObsTerm(
             func=mdp.HeightMap,
             params={"asset_cfg": SceneEntityCfg("robot"), "shape": (18, 10), "spacing": 0.1, "offset": (0.0, 0.0, 0.0)},
@@ -306,9 +303,79 @@ class ObservationsCfg:
 
     @configclass
     class FootholdCfg(ObsGroup):
+        """Clean state for foothold prediction. The algorithm appends the current action."""
+
+        # ── Current proprioception (72 for 21 controlled joints) ──
+        base_ang_vel = ObsTerm(
+            func=mdp.imu_ang_vel_b
+        )
+        projected_gravity = ObsTerm(
+            func=mdp.projected_gravity
+        )
+        velocity_commands = ObsTerm(
+            func=mdp.generated_commands,
+            params={"command_name": "base_velocity"},
+        )
+        joint_pos_rel = ObsTerm(
+            func=mdp.joint_pos_rel,
+            params={"asset_cfg": SceneEntityCfg("robot", joint_names=MISSING, preserve_order=True)},
+        )
+        joint_vel_rel = ObsTerm(
+            func=mdp.joint_vel_rel,
+            params={"asset_cfg": SceneEntityCfg("robot", joint_names=MISSING, preserve_order=True)},
+        )
+        last_action = ObsTerm(
+            func=mdp.last_action
+        )
+
+        # ── Privileged motion and contacts (17) ──
+        base_lin_vel = ObsTerm(
+            func=mdp.base_lin_vel
+        )
+        feet_lin_vel = ObsTerm(
+            func=mdp.BodyPoint,
+            params={
+                "asset_cfg": SceneEntityCfg("robot", body_names=MISSING, preserve_order=True),
+                "offset": MISSING,
+                "velocity": True,
+            },
+        )
+        feet_contact = ObsTerm(
+            func=mdp.foot_contact,
+            params={"sensor_cfg": SceneEntityCfg("contact_forces", body_names=MISSING, preserve_order=True)},
+        )
+        feet_pos = ObsTerm(
+            func=mdp.BodyPoint,
+            params={"asset_cfg": SceneEntityCfg("robot", body_names=MISSING, preserve_order=True), "offset": MISSING},
+        )
+
+        # ── Base and sole height maps (180 + 100) ──
+        base_height_map = ObsTerm(
+            func=mdp.HeightMap,
+            params={"asset_cfg": SceneEntityCfg("robot"), "shape": (18, 10), "spacing": 0.1, "offset": (0.0, 0.0, 0.0)},
+        )
+        feet_height_map = ObsTerm(
+            func=mdp.HeightMap,
+            params={
+                "asset_cfg": SceneEntityCfg("robot", body_names=MISSING, preserve_order=True),
+                "shape": (10, 5),
+                "spacing": 0.025,
+                "offset": MISSING,
+            },
+        )
+
+        def __post_init__(self):
+            self.enable_corruption = False
+            self.concatenate_terms = True
+            self.history_length = 0
+
+    @configclass
+    class FootholdLabelCfg(ObsGroup):
         """World-frame data for labeling future contacts in the rollout."""
 
-        base_pose_w = ObsTerm(func=mdp.base_pose_w)
+        base_pose_w = ObsTerm(
+            func=mdp.base_pose_w
+        )
         feet_pos_w = ObsTerm(
             func=mdp.BodyPoint,
             params={
@@ -328,8 +395,11 @@ class ObservationsCfg:
 
     policy: PolicyCfg = PolicyCfg()
     depth: DepthCfg = DepthCfg()
-    critic: CriticCfg = CriticCfg()
+    critic_task: TaskCriticCfg = TaskCriticCfg()
+    critic_style: StyleCriticCfg = StyleCriticCfg()
+    critic_foothold: FootholdCriticCfg = FootholdCriticCfg()
     foothold: FootholdCfg = FootholdCfg()
+    foothold_label: FootholdLabelCfg = FootholdLabelCfg()
     amp: AmpObservationsCfg.AmpCfg = AmpObservationsCfg.AmpCfg()
 
 
