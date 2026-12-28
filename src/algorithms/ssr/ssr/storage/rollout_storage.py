@@ -10,6 +10,7 @@ from rsl_rl.utils import split_and_pad_trajectories
 from tensordict import TensorDict
 
 from ..models.multi_critic import MultiCritic
+from .foothold import foothold_labels
 
 
 class RolloutStorage:
@@ -235,5 +236,14 @@ class RolloutStorage:
                 )
 
                 start = stop
+
+    def compute_foothold_labels(self) -> tuple[torch.Tensor, torch.Tensor]:
+        """Return base-frame targets and per-foot masks for the collected actions."""
+        steps = slice(self.step)
+        return foothold_labels(
+            self.observations["foothold_label"][steps],
+            self.next_observations["foothold_label"][steps],
+            self.dones[steps],
+        )
 
     reward_names = MultiCritic.critic_names
