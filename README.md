@@ -10,6 +10,7 @@
 | DreamWaQ | 用本体观测历史估计速度和环境特征，在复杂地形上训练步态 | `ZLab-DreamWaQ-Unitree-G1` |
 | AMP | 用参考动作约束行走风格 | `ZLab-AMP-Unitree-G1` |
 | Mimic | 跟踪全身参考动作 | `ZLab-Mimic-Unitree-G1` |
+| SSR | 使用深度图、落足引导和地形专用 AMP 训练跨地形策略 | `ZLab-SSR-Unitree-G1-23DOF` |
 | SuperAMP | 结合 AMP 的速度跟踪策略训练 | `ZLab-SuperAMP-GenCoord-G1-23DOF` |
 | SuperMimic | 联合训练可微世界模型和多编码器策略 | `ZLab-SuperMimic-GenCoord-G1` |
 
@@ -85,6 +86,20 @@ DreamWaQStorage 按时间步循环存储单帧 `policy`、`decoder_velocity` 和
 DreamWaQPPO 在同一批 rollout 上联合优化 PPO 和 VAE。训练、播放和部署时，Actor 都使用编码器估计的 3 维速度，`decoder_velocity` 仅用于训练时的速度监督。编码器输入形状为 `[B, 5, D]`。将当前帧 `policy`、速度估计和 16 维隐变量依次拼接后送入 Actor。训练时对隐变量采样，播放和部署时使用其均值。
 
 播放时，检查点所在目录的 `exported/` 下会生成 `encoder.pt`、`policy.pt`、`encoder.onnx` 和 `policy.onnx`。如果生成了 `policy.onnx.data`，部署时需将它与 `policy.onnx` 放在同一目录。
+
+### SSR
+
+使用 G1 23 自由度的 `motion_data` 仓库生成 50 Hz AMP 数据，然后启动训练。上下楼动作共同存入 `stairs/`，由同一个判别器加载。
+
+```bash
+uv run --extra ssr python scripts/ssr/convert_motions.py /path/to/motion_data
+uv run --extra ssr python scripts/ssr/train.py --viz none
+uv run --extra ssr python scripts/ssr/play.py --checkpoint latest --num-steps 0 --viz none
+```
+
+训练脚本支持 `--num-envs`、`--max-iterations` 和 `--checkpoint /path/to/model_*.pt`。播放脚本可通过 `--export-dir` 指定导出目录，默认在检查点旁的 `exported/` 写入 `policy.pt` 和 `policy.onnx`。
+
+两个文件都包含完整的推理策略。模型输入是 `[B, 390]` 本体历史、`[B, 1, 36, 36]` 深度图和 `[1, B, 256]` GRU 状态。部署端逐步传递返回的 GRU 状态，重置时清零，并按模型元数据将 23 维动作转换为关节位置目标。
 
 ### SuperMimic
 
