@@ -22,7 +22,7 @@ from z_lab.tasks.locomotion.mdp.observations import foot_contact, imu_ang_vel_b
 from .actions import DelayedJointPositionActionCfg
 from .commands import SSRVelocityCommand, SSRVelocityCommandCfg, TerrainVelocityRangeCfg
 from .curriculums import terrain_levels_ssr
-from .events import RandomizeMotorStrength, ResetBase, randomize_depth_camera, refresh_reset_kinematics
+from .events import RandomizeMotorStrength, ResetBase, randomize_depth_camera
 from .observations import (
     BodyPoint,
     DepthImage,

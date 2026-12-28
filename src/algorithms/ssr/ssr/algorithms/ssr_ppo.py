@@ -86,7 +86,6 @@ class SSRPPO:
             raise ValueError("Expected a finite positive AMP policy standard deviation floor.")
 
         # PPO components
-        self.env = env
         self.device = storage.device
         self.policy = policy.to(self.device)
         self.actor = self.policy.actor
@@ -266,19 +265,16 @@ class SSRPPO:
         next_obs = obs.select("policy", *next_keys).to(self.device)
         if dones.any():
             final_obs = extras.get("final_obs")
-            if final_obs is not None:
-                next_obs = next_obs.clone()
-                for key in next_keys:
-                    next_obs[key][dones] = final_obs[key].to(self.device)[dones]
+            if final_obs is None:
+                raise ValueError("Expected extras['final_obs'] for completed environments.")
+            next_obs = next_obs.clone()
+            for key in next_keys:
+                next_obs[key][dones] = final_obs[key].to(self.device)[dones]
 
-            # A true termination takes precedence when both end flags are set.
+            # Bootstrap time-outs from the terminal observation before autoreset.
             if "time_outs" in extras:
-                truncated = extras["time_outs"].to(device=self.device, dtype=torch.bool).reshape_as(dones)
-                terminated = self.env.reset_terminated.to(self.device).reshape_as(dones)
-                time_outs = truncated & dones & ~terminated
+                time_outs = extras["time_outs"].to(device=self.device, dtype=torch.bool).reshape_as(dones) & dones
                 if time_outs.any():
-                    if final_obs is None:
-                        raise ValueError("Expected extras['final_obs'] to bootstrap truncated environments.")
                     terminal_obs = TensorDict(
                         {group: final_obs[group] for group in self._critic_obs_groups}, batch_size=obs.batch_size
                     ).to(self.device)

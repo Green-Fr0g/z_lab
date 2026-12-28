@@ -514,7 +514,6 @@ class EventsCfg:
         mode="reset",
         params={"position_range": (1.0, 1.0), "velocity_range": (0.0, 0.0)},
     )
-    refresh_reset_kinematics = EventTerm(func=mdp.refresh_reset_kinematics, mode="reset")
 
     # Interval
     push_robot = EventTerm(

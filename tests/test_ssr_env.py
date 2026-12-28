@@ -125,6 +125,4 @@ def test_native_environment_reset_configuration():
     cfg = UnitreeG123SSREnvCfg()
     assert cfg.compute_final_obs
     reset_terms = [name for name, term in vars(cfg.events).items() if getattr(term, "mode", None) == "reset"]
-    refresh = reset_terms.index("refresh_reset_kinematics")
-    assert reset_terms.index("reset_base") < refresh
-    assert reset_terms.index("reset_robot_joints") < refresh
+    assert reset_terms == ["reset_base", "reset_robot_joints"]

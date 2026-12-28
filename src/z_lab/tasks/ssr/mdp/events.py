@@ -109,8 +109,3 @@ class ResetBase(ManagerTermBase):
         robot.write_root_velocity_to_sim_index(
             root_velocity=robot.data.default_root_vel.torch[env_ids], env_ids=env_ids
         )
-
-
-def refresh_reset_kinematics(env: ManagerBasedRLEnv, env_ids: torch.Tensor | slice) -> None:
-    """Make reset link poses available to depth raycasts before the next physics step."""
-    env.sim.forward()
