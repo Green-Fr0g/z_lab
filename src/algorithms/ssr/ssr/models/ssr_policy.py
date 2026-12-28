@@ -82,6 +82,11 @@ class SSRPolicy(nn.Module):
         gru = self.encoder.temporal_encoder
         return gru.weight_ih_l0.new_zeros(gru.num_layers, batch_size, gru.hidden_size)
 
+    @property
+    def output_std(self) -> torch.Tensor:
+        """Return the actor's current action standard deviation for the runner logger."""
+        return self.actor.output_std
+
     def reset(self, hidden_state: torch.Tensor, dones: torch.Tensor) -> torch.Tensor:
         """Return the next state with the completed environments cleared."""
         return hidden_state.masked_fill(dones.reshape(1, hidden_state.shape[1], 1).bool(), 0.0)
@@ -90,3 +95,48 @@ class SSRPolicy(nn.Module):
     def update_normalization(self, obs: TensorDict) -> None:
         """Update encoder statistics from the latest frame of each rollout observation."""
         self.encoder.update_normalization(obs["policy"].flatten(-2))
+
+    def as_jit(self) -> _SSRPolicyExport:
+        """Return a tensor-only policy for single-step TorchScript inference."""
+        return _SSRPolicyExport(self)
+
+    def as_onnx(self, verbose: bool = False) -> _SSRPolicyExport:
+        """Return a tensor-only policy for single-step ONNX inference."""
+        return _SSRPolicyExport(self, verbose)
+
+
+class _SSRPolicyExport(nn.Module):
+    """Combine the trained encoder, velocity estimator, and actor for deployment."""
+
+    is_recurrent = True
+
+    def __init__(self, policy: SSRPolicy, verbose: bool = False) -> None:
+        super().__init__()
+        self.encoder = policy.encoder.as_jit()
+        self.velocity_estimator = policy.velocity_estimator.as_jit()
+        self.actor = policy.actor.as_jit()
+        self.proprioception_dim = policy.encoder.proprioception_dim
+        self.verbose = verbose
+
+    def forward(
+        self, history_flat: torch.Tensor, depth: torch.Tensor, h_in: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Return deterministic joint actions and the state for the next control step."""
+        latent, h_out = self.encoder(history_flat, depth, h_in)
+        velocity = self.velocity_estimator(self.encoder.encoder.normalize_history(history_flat))
+        inputs = torch.cat((history_flat[..., -self.proprioception_dim :], velocity, latent), dim=-1)
+        return self.actor(inputs), h_out
+
+    def get_dummy_inputs(self) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Return representative inputs for a batch of two control steps."""
+        return self.encoder.get_dummy_inputs()
+
+    @property
+    def input_names(self) -> list[str]:
+        """Return the names used by the deployment interface."""
+        return self.encoder.input_names
+
+    @property
+    def output_names(self) -> list[str]:
+        """Return the names of joint actions and updated GRU state."""
+        return ["actions", "h_out"]

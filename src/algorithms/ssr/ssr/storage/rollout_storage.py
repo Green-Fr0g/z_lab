@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Generator
+from collections.abc import Generator, Sequence
 from dataclasses import dataclass
 
 import torch
@@ -20,26 +20,31 @@ class RolloutStorage:
     class Transition:
         """One vectorized transition from the environment.
 
-        Observations, actor inputs, values, and the GRU state describe the time
-        immediately before the action. Supply rewards after any time-out
-        bootstrapping applied by the algorithm.
+        Fill the pre-action fields while sampling actions, then fill rewards,
+        dones, and next observations after the environment step. Supply rewards
+        after any time-out bootstrapping applied by the algorithm.
         """
 
-        observations: TensorDict
-        actions: torch.Tensor
-        dones: torch.Tensor
-        values: torch.Tensor
-        actions_log_prob: torch.Tensor
-        distribution_params: tuple[torch.Tensor, ...]
-        hidden_states: torch.Tensor
+        observations: TensorDict | None = None
+        actions: torch.Tensor | None = None
+        dones: torch.Tensor | None = None
+        values: torch.Tensor | None = None
+        actions_log_prob: torch.Tensor | None = None
+        distribution_params: tuple[torch.Tensor, ...] | None = None
+        hidden_states: torch.Tensor | None = None
 
         # SSR extensions
-        task_rewards: torch.Tensor
-        foothold_rewards: torch.Tensor
-        style_rewards: torch.Tensor
-        actor_observations: TensorDict
-        next_observations: TensorDict
+        task_rewards: torch.Tensor | None = None
+        foothold_rewards: torch.Tensor | None = None
+        style_rewards: torch.Tensor | None = None
+        actor_observations: TensorDict | None = None
+        next_observations: TensorDict | None = None
         """Post-action observations with done rows supplied from pre-reset ``final_obs``."""
+        mirrored_actor_observations: TensorDict | None = None
+
+        def clear(self) -> None:
+            """Reset the transition fields for the next environment step."""
+            self.__init__()
 
     @dataclass(kw_only=True)
     class Batch:
@@ -55,6 +60,8 @@ class RolloutStorage:
         observations: TensorDict
         actions: torch.Tensor
         values: torch.Tensor
+        advantages: torch.Tensor
+        """Advantage estimates in the same reward channel order as values."""
         returns: torch.Tensor
         """Critic targets in the same reward channel order as values."""
         old_actions_log_prob: torch.Tensor
@@ -67,6 +74,7 @@ class RolloutStorage:
         actor_observations: TensorDict
         next_observations: TensorDict
         next_proprioception: torch.Tensor
+        mirrored_actor_observations: TensorDict | None = None
 
     def __init__(
         self,
@@ -99,6 +107,7 @@ class RolloutStorage:
         self.actions = torch.zeros(*batch_size, *actions_shape, device=self.device)
         self.dones = torch.zeros(*batch_size, 1, dtype=torch.bool, device=self.device)
         self.values = torch.zeros(*batch_size, len(self.reward_names), device=self.device)
+        self.advantages = torch.zeros_like(self.values)
         self.returns = torch.zeros_like(self.values)
         """Return targets written by the algorithm after collecting the rollout."""
         self.actions_log_prob = torch.zeros(*batch_size, 1, device=self.device)
@@ -126,12 +135,26 @@ class RolloutStorage:
             device=self.device,
         )
         self.next_proprioception = obs["policy"].new_zeros(*batch_size, obs["policy"].shape[-1], device=self.device)
+        self.mirrored_actor_observations: TensorDict | None = None
+
+    def enable_symmetry(self) -> None:
+        """Allocate a buffer for actor features collected with mirrored GRU states."""
+        if self.step:
+            raise RuntimeError("Enable symmetry before collecting a rollout.")
+        self.mirrored_actor_observations = torch.empty_like(self.actor_observations)
 
     @torch.no_grad()
     def add_transition(self, transition: Transition) -> None:
         """Copy the transition and advance the write cursor."""
         if self.step >= self.num_transitions_per_env:
             raise OverflowError("Call clear() before adding transitions to a full rollout.")
+        missing = [
+            name
+            for name, value in vars(transition).items()
+            if value is None and (name != "mirrored_actor_observations" or self.mirrored_actor_observations is not None)
+        ]
+        if missing:
+            raise ValueError(f"Incomplete rollout transition. Missing fields: {', '.join(missing)}.")
 
         step = self.step
         dones = transition.dones.reshape(self.num_envs, 1).bool()
@@ -175,6 +198,8 @@ class RolloutStorage:
         # final_obs does not append to observation histories in Isaac Lab.
         next_frame = transition.next_observations["policy"][:, -1, :]
         self.next_proprioception[step].copy_(next_frame.masked_fill(dones, 0.0))
+        if self.mirrored_actor_observations is not None:
+            self.mirrored_actor_observations[step].copy_(transition.mirrored_actor_observations)
 
         self.step += 1
 
@@ -183,15 +208,16 @@ class RolloutStorage:
         self.step = 0
 
     def recurrent_mini_batch_generator(
-        self, num_mini_batches: int, num_epochs: int = 8
+        self, num_mini_batches: int, num_epochs: int = 8, *, obs_groups: Sequence[str] | None = None
     ) -> Generator[Batch, None, None]:
-        """Yield trajectory mini-batches with masks and recurrent hidden states."""
+        """Yield trajectory mini-batches, optionally padding only the requested observation groups."""
         if not 1 <= num_mini_batches <= self.num_envs or num_epochs < 1:
             raise ValueError("Expected 1 to num_envs mini-batches and at least one epoch.")
         if not self.step or self.saved_hidden_states is None or self.distribution_params is None:
             raise ValueError("Collect transitions before requesting recurrent mini-batches.")
 
         steps = slice(self.step)
+        observations = self.observations if obs_groups is None else self.observations.select(*obs_groups)
         mini_batch_size, remainder = divmod(self.num_envs, num_mini_batches)
         dones = self.dones[steps]
         last_was_done = torch.zeros_like(dones.squeeze(-1), dtype=torch.bool)
@@ -207,7 +233,7 @@ class RolloutStorage:
 
                 # Pad trajectories for this mini-batch to limit peak memory use.
                 padded_obs_trajectories, trajectory_masks = split_and_pad_trajectories(
-                    self.observations[steps, start:stop], dones_batch
+                    observations[steps, start:stop], dones_batch
                 )
 
                 # Select initial GRU states in environment-major trajectory order.
@@ -217,12 +243,16 @@ class RolloutStorage:
                     .transpose(0, 1)
                     .contiguous()
                 )
+                mirrored_actor_obs = self.mirrored_actor_observations
+                if mirrored_actor_obs is not None:
+                    mirrored_actor_obs = mirrored_actor_obs[steps, start:stop]
 
                 # Yield the mini-batch.
                 yield RolloutStorage.Batch(
                     observations=padded_obs_trajectories,
                     actions=self.actions[steps, start:stop],
                     values=self.values[steps, start:stop],
+                    advantages=self.advantages[steps, start:stop],
                     returns=self.returns[steps, start:stop],
                     old_actions_log_prob=self.actions_log_prob[steps, start:stop],
                     old_distribution_params=tuple(p[steps, start:stop] for p in self.distribution_params),
@@ -233,6 +263,7 @@ class RolloutStorage:
                     actor_observations=self.actor_observations[steps, start:stop],
                     next_observations=self.next_observations[steps, start:stop],
                     next_proprioception=self.next_proprioception[steps, start:stop],
+                    mirrored_actor_observations=mirrored_actor_obs,
                 )
 
                 start = stop

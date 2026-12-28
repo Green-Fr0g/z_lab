@@ -237,11 +237,14 @@ def compute_representation_losses(
     base_height: torch.Tensor,
     next_proprioception: torch.Tensor,
     noise: torch.Tensor | None = None,
+    *,
+    next_proprioception_mask: torch.Tensor | None = None,
 ) -> dict[str, torch.Tensor]:
-    """Return unweighted reconstruction and posterior KL losses on valid transitions.
+    """Return unweighted reconstruction and posterior KL losses.
 
     Pass the mean latent returned by the encoder. Draw fresh reconstruction
     noise by default, independently of any noise recorded for PPO.
+    The optional mask selects samples with a valid next proprioception frame.
     """
     sampled_latent = encoder.reparameterize(latent, motion_logvar, noise)
     feet, base, motion = decoder(sampled_latent)
@@ -250,12 +253,20 @@ def compute_representation_losses(
     if motion.shape != next_proprioception.shape:
         raise ValueError("Expected next proprioception targets with the same shape as the prediction.")
 
+    if next_proprioception_mask is None:
+        motion_loss = mse_loss(motion, next_proprioception)
+    else:
+        if next_proprioception_mask.shape != motion.shape[:-1] or next_proprioception_mask.dtype != torch.bool:
+            raise ValueError("Expected a boolean next proprioception mask matching the leading axes.")
+        motion_error = (motion - next_proprioception).masked_fill(~next_proprioception_mask.unsqueeze(-1), 0.0)
+        motion_loss = motion_error.square().sum() / (next_proprioception_mask.sum().clamp_min(1) * motion.shape[-1])
+
     motion_mean = latent[..., -encoder.latent_head_dim :]
     kl = motion_mean.square() + motion_logvar.exp() - 1.0 - motion_logvar
     return {
         "feet_height": mse_loss(feet, feet_height),
         "base_height": mse_loss(base, base_height),
-        "next_proprioception": mse_loss(motion, next_proprioception),
+        "next_proprioception": motion_loss,
         "motion_kl": 0.5 * kl.sum(dim=-1).mean(),
     }
 

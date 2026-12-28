@@ -12,6 +12,8 @@ from z_lab.assets.robots.g1_23 import (
 )
 from z_lab.tasks.ssr.ssr_env_cfg import SSREnvCfg
 
+from .symmetry import G1_23_SSR_JOINT_SIGNS
+
 
 @configclass
 class UnitreeG123SSREnvCfg(SSREnvCfg):
@@ -21,6 +23,7 @@ class UnitreeG123SSREnvCfg(SSREnvCfg):
     foot_body_names = ["right_ankle_roll_link", "left_ankle_roll_link"]
     sole_offset = (0.04, 0.0, -0.035)
     joint_names = G1_23DOF_SSR_DOF_ORDER
+    symmetry_joint_signs: dict[str, int] = G1_23_SSR_JOINT_SIGNS
 
     # SSR Table 14, extending the arm scale to both wrists.
     action_scale = {
@@ -98,9 +101,9 @@ class UnitreeG123SSREnvCfg(SSREnvCfg):
         self.observations.foothold_label.feet_pos_w.params["asset_cfg"].body_names = self.foot_body_names
         self.observations.foothold_label.feet_pos_w.params["offset"] = self.sole_offset
         self.observations.foothold_label.feet_contact.params["sensor_cfg"].body_names = self.foot_body_names
-        self.observations.feet_support_deficiency.feet_support_deficiency.params["asset_cfg"].body_names = (
-            self.foot_body_names
-        )
+        self.observations.feet_support_deficiency.feet_support_deficiency.params[
+            "asset_cfg"
+        ].body_names = self.foot_body_names
         self.observations.feet_support_deficiency.feet_support_deficiency.params["offset"] = self.sole_offset
 
         # ------------------------------events------------------------------

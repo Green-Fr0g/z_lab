@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from typing import TYPE_CHECKING
 
 import torch
 from tensordict import TensorDict
 from torch import nn
+
+if TYPE_CHECKING:
+    from isaaclab.envs import ManagerBasedRLEnv
 
 
 def _swap_left_right(names: Sequence[str]) -> torch.Tensor:
@@ -96,6 +100,21 @@ class SSRSymmetry(nn.Module):
                 offset += term_indices.numel()
             self.register_buffer(f"{group}_indices", torch.cat(indices), persistent=False)
             self.register_buffer(f"{group}_signs", torch.cat(signs).float(), persistent=False)
+
+    @classmethod
+    def from_env(cls, env: ManagerBasedRLEnv) -> SSRSymmetry:
+        """Build the mirror mapping from the task's observation layout and joint-axis signs."""
+        cfg = env.cfg
+        foothold = cfg.observations.critic_foothold
+        return cls(
+            cfg.actions.joint_position.joint_names,
+            cfg.symmetry_joint_signs,
+            cfg.observations.critic_style.body_pos_b.params["body_cfg"].body_names,
+            foothold.feet_height_map.params["asset_cfg"].body_names,
+            foothold.base_height_map.params["shape"],
+            foothold.feet_height_map.params["shape"],
+            env.observation_manager.active_terms,
+        )
 
     def mirror_observations(self, obs: TensorDict) -> TensorDict:
         """Return the mirrored policy, depth and critic groups present in obs.

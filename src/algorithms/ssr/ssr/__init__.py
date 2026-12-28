@@ -1,1 +1,1 @@
-"""SSR humanoid traversal algorithms."""
+"""SSR humanoid traversal."""

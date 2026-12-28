@@ -70,6 +70,7 @@ class AMPStorage:
         self._discriminator_ids = torch.empty(capacity, dtype=torch.long, device=self.device)
         self._history: torch.Tensor | None = None
         self._last_dones: torch.Tensor | None = None
+        self._latest_discriminator_ids: torch.Tensor | None = None
         self._written = 0
 
     @property
@@ -109,6 +110,7 @@ class AMPStorage:
         windows = history[:, :: self.frame_stride]
         self._history = history
         self._last_dones = dones.reshape(-1).to(self.device, copy=True)
+        self._latest_discriminator_ids = discriminator_ids
 
         # Write the latest windows and their IDs into the same ring slots.
         count = min(len(windows), self.capacity)
@@ -116,6 +118,13 @@ class AMPStorage:
         self._windows.index_copy_(0, indices, windows[-count:])
         self._discriminator_ids.index_copy_(0, indices, discriminator_ids[-count:])
         self._written += count
+
+    @torch.no_grad()
+    def get_latest_features(self) -> tuple[torch.Tensor, torch.Tensor]:
+        """Return the most recent policy windows as features and IDs in environment order."""
+        if self._history is None or self._latest_discriminator_ids is None:
+            raise RuntimeError("Insert an environment step before requesting its AMP features.")
+        return self.feature(self._history[:, :: self.frame_stride]), self._latest_discriminator_ids
 
     @torch.no_grad()
     def sample(self, batch_size: int) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:

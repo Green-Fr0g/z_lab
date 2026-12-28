@@ -162,29 +162,24 @@ def check_curriculum(env):
     print("Curriculum: forward and reverse completion 0 -> 1, lateral failure 1 -> 0")
 
 
-def check_labels(labels, dones):
-    target, valid = foothold_labels(labels, dones)
+def check_labels(labels, next_labels, dones):
+    target, valid = foothold_labels(labels, next_labels, dones[..., None])
     contact = labels[..., 13:] > 0.5
-    hits = ~contact[:-1] & contact[1:] & ~dones[..., None]
+    next_contact = next_labels[..., 13:] > 0.5
+    hits = ~contact & next_contact & ~dones[..., None]
     assert hits.any() and dones.any() and not valid[dones].any()
-    # Independently find the next touchdown within each episode.
+    # Independently search forward for the first eligible touchdown in the same episode.
     for t in range(len(dones)):
         alive = dones[t:].int().cumsum(0) == 0
         events = hits[t:] & alive[..., None]
         assert torch.equal(events.any(0), valid[t])
         rows, feet = valid[t].nonzero(as_tuple=True)
-        when = events.int().argmax(0)[rows, feet] + t + 1
-        future = labels[when, rows, 7:13].reshape(-1, 2, 3)[torch.arange(len(rows), device=rows.device), feet]
+        when = events.int().argmax(0)[rows, feet] + t
+        future = next_labels[when, rows, 7:13].unflatten(-1, (2, 3))
+        future = future[torch.arange(len(rows), device=rows.device), feet]
         local = quat_apply_inverse(labels[t, rows, 3:7], future - labels[t, rows, :3])
         torch.testing.assert_close(target[t, rows, feet], local[:, :2], atol=2e-5, rtol=1e-5)
-    print(
-        "Touchdowns by foot",
-        hits.sum((0, 1)).tolist(),
-        "valid targets",
-        valid.sum().item(),
-        "resets",
-        dones.sum().item(),
-    )
+    print("Touchdowns by foot", hits.sum((0, 1)).tolist(), "valid targets", valid.sum().item())
 
 
 def audit(env, out):
@@ -223,16 +218,22 @@ def audit(env, out):
     joints = [robot.joint_names.index(n) for n in cfg.joint_names]
     feet = [robot.body_names.index(n) for n in cfg.foot_body_names]
     best = (-1, None)
-    labels = [obs["foothold_label"].clone()]
+    labels = []
+    next_labels = []
     dones = []
     rewards = []
     for step in range(100):
         if step == 25:
             env.episode_length_buf[0] = env.max_episode_length - 1
-        obs, reward, failed, timeout, _ = env.step(0.25 * torch.randn_like(env.action_manager.action))
-        dones.append(failed | timeout)
+        labels.append(obs["foothold_label"].clone())
+        obs, reward, failed, timeout, extras = env.step(0.25 * torch.randn_like(env.action_manager.action))
+        done = failed | timeout
+        dones.append(done)
         label = obs["foothold_label"]
-        labels.append(label.clone())
+        next_label = label.clone()
+        if done.any():
+            next_label[done] = extras["final_obs"]["foothold_label"][done]
+        next_labels.append(next_label)
         data = robot.data
         sole = data.body_link_pos_w.torch[:, feet] + quat_apply(
             data.body_link_quat_w.torch[:, feet], label.new_tensor(cfg.sole_offset)
@@ -263,7 +264,7 @@ def audit(env, out):
     print("Maximum random-action occlusion", best[0])
     plot_depth(best, out / "depth.png", "random actions")
 
-    check_labels(torch.stack(labels), torch.stack(dones))
+    check_labels(torch.stack(labels), torch.stack(next_labels), torch.stack(dones))
     terms = torch.cat(rewards)
     assert terms.isfinite().all()
     stats = torch.stack(
