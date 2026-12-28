@@ -123,10 +123,10 @@ SuperAMP 提供 G1 23 自由度的 GenCoord 和 MaxCoord 速度跟踪任务。�
 
 ```bash
 # 训练策略
-uv run --extra superamp python scripts/super_amp/train.py --task ZLab-SuperAMP-GenCoord-G1-23DOF --viz none
+uv run --extra superamp python scripts/superamp/train.py --task ZLab-SuperAMP-GenCoord-G1-23DOF --viz none
 
 # 播放最近的检查点
-uv run --extra superamp python scripts/super_amp/play.py --task ZLab-SuperAMP-GenCoord-G1-23DOF --checkpoint latest --viz none
+uv run --extra superamp python scripts/superamp/play.py --task ZLab-SuperAMP-GenCoord-G1-23DOF --checkpoint latest --viz none
 ```
 
 MaxCoord 任务 ID 为 `ZLab-SuperAMP-MaxCoord-G1-23DOF`。训练和播放脚本还支持通过 `--checkpoint` 指定检查点，以及用 `--num_envs` 调整环境数量。

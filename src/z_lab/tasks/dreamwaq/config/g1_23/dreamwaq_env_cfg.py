@@ -1,6 +1,7 @@
 from isaaclab.utils import configclass
 
 from z_lab.assets.robots.g1_23 import (
+    G1_23DOF_ACTION_SCALE,
     G1_23DOF_ANCHOR_LINK_NAME,
     G1_23DOF_CFG,
     G1_23DOF_DOF_ORDER,
@@ -19,17 +20,17 @@ class UnitreeG123DreamWaQEnvCfg(DreamWaQEnvCfg):
 
     # 各关节的姿态标准差 (行走, 跑步)，单位为弧度。
     joint_std = {
-        "left_hip_pitch_joint": (0.3, 0.5),
+        "left_hip_pitch_joint": (0.45, 0.65),
         "left_hip_roll_joint": (0.15, 0.2),
         "left_hip_yaw_joint": (0.15, 0.2),
-        "left_knee_joint": (0.35, 0.6),
-        "left_ankle_pitch_joint": (0.25, 0.35),
+        "left_knee_joint": (0.55, 0.8),
+        "left_ankle_pitch_joint": (0.32, 0.45),
         "left_ankle_roll_joint": (0.1, 0.15),
-        "right_hip_pitch_joint": (0.3, 0.5),
+        "right_hip_pitch_joint": (0.45, 0.65),
         "right_hip_roll_joint": (0.15, 0.2),
         "right_hip_yaw_joint": (0.15, 0.2),
-        "right_knee_joint": (0.35, 0.6),
-        "right_ankle_pitch_joint": (0.25, 0.35),
+        "right_knee_joint": (0.55, 0.8),
+        "right_ankle_pitch_joint": (0.32, 0.45),
         "right_ankle_roll_joint": (0.1, 0.15),
         "waist_yaw_joint": (0.2, 0.3),
         "left_shoulder_pitch_joint": (0.15, 0.5),
@@ -58,6 +59,7 @@ class UnitreeG123DreamWaQEnvCfg(DreamWaQEnvCfg):
 
         # ------------------------------actions------------------------------
         self.actions.joint_position.joint_names = self.joint_names
+        self.actions.joint_position.scale = G1_23DOF_ACTION_SCALE.copy()
 
         # ------------------------------observations------------------------------
         self.observations.policy.joint_pos_rel.params["asset_cfg"].joint_names = self.joint_names
