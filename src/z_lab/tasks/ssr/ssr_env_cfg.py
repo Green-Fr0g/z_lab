@@ -225,15 +225,9 @@ class ObservationsCfg:
     class TaskCriticCfg(ObsGroup):
         """Task critic V_l. Command tracking and robot state."""
 
-        base_lin_vel = ObsTerm(
-            func=mdp.base_lin_vel
-        )
-        base_ang_vel = ObsTerm(
-            func=mdp.imu_ang_vel_b
-        )
-        projected_gravity = ObsTerm(
-            func=mdp.projected_gravity
-        )
+        base_lin_vel = ObsTerm(func=mdp.base_lin_vel)
+        base_ang_vel = ObsTerm(func=mdp.imu_ang_vel_b)
+        projected_gravity = ObsTerm(func=mdp.projected_gravity)
         velocity_commands = ObsTerm(
             func=mdp.generated_commands,
             params={"command_name": "base_velocity"},
@@ -256,6 +250,7 @@ class ObservationsCfg:
     @configclass
     class StyleCriticCfg(ObsGroup):
         """Motion style critic V_s. Joint positions and AMP poses (one per joint and nine per body)."""
+
         joint_pos_rel = ObsTerm(
             func=mdp.joint_pos,
             params={"asset_cfg": SceneEntityCfg("robot", joint_names=MISSING, preserve_order=True)},
@@ -309,12 +304,8 @@ class ObservationsCfg:
         """Clean state for foothold prediction. The algorithm appends the current action."""
 
         # ── Current proprioception ──
-        base_ang_vel = ObsTerm(
-            func=mdp.imu_ang_vel_b
-        )
-        projected_gravity = ObsTerm(
-            func=mdp.projected_gravity
-        )
+        base_ang_vel = ObsTerm(func=mdp.imu_ang_vel_b)
+        projected_gravity = ObsTerm(func=mdp.projected_gravity)
         velocity_commands = ObsTerm(
             func=mdp.generated_commands,
             params={"command_name": "base_velocity"},
@@ -327,14 +318,10 @@ class ObservationsCfg:
             func=mdp.joint_vel_rel,
             params={"asset_cfg": SceneEntityCfg("robot", joint_names=MISSING, preserve_order=True)},
         )
-        last_action = ObsTerm(
-            func=mdp.last_action
-        )
+        last_action = ObsTerm(func=mdp.last_action)
 
         # ── Privileged motion and contacts (17) ──
-        base_lin_vel = ObsTerm(
-            func=mdp.base_lin_vel
-        )
+        base_lin_vel = ObsTerm(func=mdp.base_lin_vel)
         feet_lin_vel = ObsTerm(
             func=mdp.BodyPoint,
             params={
@@ -376,9 +363,7 @@ class ObservationsCfg:
     class FootholdLabelCfg(ObsGroup):
         """World-frame data for labeling future contacts in the rollout."""
 
-        base_pose_w = ObsTerm(
-            func=mdp.base_pose_w
-        )
+        base_pose_w = ObsTerm(func=mdp.base_pose_w)
         feet_pos_w = ObsTerm(
             func=mdp.BodyPoint,
             params={
@@ -529,7 +514,7 @@ class EventsCfg:
         mode="reset",
         params={"position_range": (1.0, 1.0), "velocity_range": (0.0, 0.0)},
     )
-
+    refresh_reset_kinematics = EventTerm(func=mdp.refresh_reset_kinematics, mode="reset")
 
     # Interval
     push_robot = EventTerm(
