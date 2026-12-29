@@ -390,7 +390,7 @@ class DreamWaQRewardsCfg:
     track_angular_velocity = RewTerm(
         func=mdp.track_angular_velocity,
         weight=0.0,
-        params={"std": math.sqrt(0.5)},
+        params={"std": math.sqrt(1.0)},
     )
 
     upright = RewTerm(

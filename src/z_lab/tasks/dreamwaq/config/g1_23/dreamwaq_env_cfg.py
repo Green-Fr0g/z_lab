@@ -83,7 +83,7 @@ class UnitreeG123DreamWaQEnvCfg(DreamWaQEnvCfg):
         self.rewards.upright.weight = 1.0
         self.rewards.pose.weight = 1.0
         self.rewards.body_ang_vel.weight = -0.05
-        self.rewards.angular_momentum.weight = -0.02
+        self.rewards.angular_momentum.weight = -0.005
 
         # Joint motion, limits and action smoothness
         self.rewards.joint_vel.weight = -0.001
@@ -97,7 +97,7 @@ class UnitreeG123DreamWaQEnvCfg(DreamWaQEnvCfg):
         self.rewards.foot_clearance.weight = -2.0
         self.rewards.foot_swing_height.weight = -0.25
         self.rewards.foot_slip.weight = -0.1
-        self.rewards.soft_landing.weight = -1e-5
+        self.rewards.soft_landing.weight = -1e-4
 
         # Self-collision
         self.rewards.self_collisions.weight = -1.0
