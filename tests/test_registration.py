@@ -14,6 +14,7 @@ def test_task_registrations():
         "ZLab-Velocity-DR02": "DR02VelocityEnvCfg",
         "ZLab-DreamWaQ-Unitree-G1": "UnitreeG1DreamWaQEnvCfg",
         "ZLab-DreamWaQ-Unitree-G1-23DOF": "UnitreeG123DreamWaQEnvCfg",
+        "ZLab-DreamWaQ-Unitree-G1-23DOF-PPO": "UnitreeG123HistoryPPOEnvCfg",
         "ZLab-DreamWaQ-DR02": "DR02DreamWaQEnvCfg",
         "ZLab-AMP-Unitree-G1-23DOF": "UnitreeG123AmpEnvCfg",
         "ZLab-AMP-Unitree-G1": "UnitreeG1AmpEnvCfg",

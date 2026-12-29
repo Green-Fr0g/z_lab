@@ -126,3 +126,14 @@ class UnitreeG123DreamWaQEnvCfg(DreamWaQEnvCfg):
         self.rewards.foot_slip.params["offset"] = self.sole_offset
 
         self.rewards.soft_landing.params["sensor_cfg"].body_names = self.foot_body_names
+
+
+@configclass
+class UnitreeG123HistoryPPOEnvCfg(UnitreeG123DreamWaQEnvCfg):
+    """Expose the same five proprioceptive frames as one chronological vector for PPO."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.observations.policy.flatten_history_dim = True
+        self.observations.policy.history_order = "time"
+        self.observations.decoder_velocity = None

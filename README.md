@@ -86,6 +86,13 @@ DreamWaQPPO 在同一批 rollout 上联合优化 PPO 和 VAE。训练、播放�
 
 播放时，检查点所在目录的 `exported/` 下会生成 `encoder.pt`、`policy.pt`、`encoder.onnx` 和 `policy.onnx`。如果生成了 `policy.onnx.data`，部署时需将它与 `policy.onnx` 放在同一目录。
 
+G1 23 自由度的普通 PPO 对照组沿用同一环境、奖励、Critic 和 PPO 超参数。Actor 按时间顺序直接读取 5 帧本体观测（390 维）。两组使用相同的环境数量和种子训练，日志分别保存到 `g1_23dof_dreamwaq_ppo` 和 `g1_23dof_dreamwaq`。
+
+```bash
+./z_lab.sh -t --task ZLab-DreamWaQ-Unitree-G1-23DOF-PPO --seed 42 --viz none
+./z_lab.sh -t --task ZLab-DreamWaQ-Unitree-G1-23DOF --seed 42 --viz none
+```
+
 ### SuperMimic
 
 SuperMimic 使用独立的训练和播放脚本。每种机器人都有 GenCoord 和 MaxCoord 任务。GenCoord 用根连杆和关节状态描述机器人，MaxCoord 用跟踪连杆的位姿和速度描述机器人。
