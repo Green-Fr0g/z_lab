@@ -88,18 +88,18 @@ def test_dreamwaq_update_and_blind_export(tmp_path):
     torch.testing.assert_close(actor(torch.cat((blind["policy"][:, -1], context), dim=-1)), expected)
 
 
-def test_encoder_samples_only_latent_and_replays_noise():
+def test_encoder_samples_velocity_and_latent_and_replays_noise():
     encoder = DreamWaQVAE((5, 78), 16, [32])
     history = torch.randn(4, 5, 78)
-    velocity, mean, logvar = encoder.encode(history)
+    mean, logvar = encoder.encode(history)
     deterministic = encoder(history)
-    torch.testing.assert_close(deterministic, torch.cat((velocity, mean), dim=-1))
+    torch.testing.assert_close(deterministic, mean)
     sampled = encoder(history, stochastic_output=True)
-    torch.testing.assert_close(sampled[:, :3], velocity)
-    assert not torch.equal(sampled[:, 3:], mean)
+    assert not torch.equal(sampled[:, :3], mean[:, :3])
+    assert not torch.equal(sampled[:, 3:], mean[:, 3:])
     noise = torch.randn_like(mean)
     replay = encoder(history, stochastic_output=True, noise=noise)
-    torch.testing.assert_close(replay[:, 3:], mean + noise * (0.5 * logvar).exp())
+    torch.testing.assert_close(replay, mean + noise * (0.5 * logvar).exp())
 
 
 def test_last_step_supervises_only_real_successors():
@@ -117,8 +117,10 @@ def test_last_step_supervises_only_real_successors():
         done = torch.tensor([False, False, True, True])
         alg.process_env_step(successor, torch.arange(4).float(), done, {"time_outs": torch.tensor([0, 0, 1, 0])})
         alg.compute_returns(successor)
-        velocity, _, _ = alg.encoder.encode(obs["policy"][:2])
-        expected = (velocity - 2).square().mean().item()
+        mean, logvar = alg.encoder.encode(obs["policy"][:2])
+        expected = torch.nn.functional.gaussian_nll_loss(
+            mean[:, :3], torch.full_like(mean[:, :3], 2), logvar[:, :3].exp()
+        ).item()
         expected_reconstruction = alg.encoder.obs_normalizer(successor["policy"][:2, -1]).square().mean().item()
     losses = alg.update()
     assert losses["velocity"] == pytest.approx(expected)
@@ -208,10 +210,12 @@ def test_encoder_losses(normalize):
     with torch.no_grad():
         for parameter in encoder.decoder.parameters():
             parameter.zero_()
-    vel, mean, logvar = encoder.encode(history)
-    losses = encoder.compute_losses(vel, mean, logvar, velocity, target)
+    mean, logvar = encoder.encode(history)
+    losses = encoder.compute_losses(mean, logvar, velocity, target)
     torch.testing.assert_close(losses["reconstruction"], encoder.obs_normalizer(target).square().mean())
-    torch.testing.assert_close(losses["velocity"], (vel - velocity).square().mean())
+    torch.testing.assert_close(
+        losses["velocity"], torch.nn.functional.gaussian_nll_loss(mean[:, :3], velocity, logvar[:, :3].exp())
+    )
     assert all(value.requires_grad for value in losses.values())
     if normalize:
         assert encoder.obs_normalizer.count.item() == 4

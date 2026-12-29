@@ -82,7 +82,7 @@ DreamWaQ 使用 Isaac Lab 自带的 Rough 地形，包含双向金字塔楼梯�
 
 DreamWaQStorage 按时间步循环存储单帧 `policy`、`decoder_velocity` 和 `done`。配置项 `algorithm.encoder_replay_buffer_size` 以每个环境的控制步数为单位，默认保留两轮（48 步），至少容纳完整历史和一帧后继。编码器从有效时间点均匀有放回采样，按 `frame=5`、`strike=1` 从当前帧向前取 5 帧。遇到回合起点或环形覆盖导致历史不足时，重复同一回合内最早保留的帧。速度监督取当前帧，重建目标取同一回合的真实下一帧。PPO 和归一化统计只使用当前轮数据。
 
-DreamWaQPPO 在同一批 rollout 上联合优化 PPO 和 VAE。训练、播放和部署时，Actor 都使用编码器估计的 3 维速度，`decoder_velocity` 仅用于训练时的速度监督。编码器输入形状为 `[B, 5, D]`。将当前帧 `policy`、速度估计和 16 维隐变量依次拼接后送入 Actor。训练时对隐变量采样，播放和部署时使用其均值。
+DreamWaQPPO 在同一批 rollout 上联合优化 PPO 和 VAE。训练、播放和部署时，Actor 都使用编码器估计的 3 维速度，`decoder_velocity` 仅用于训练时的速度监督。编码器输入形状为 `[B, 5, D]`。将当前帧 `policy`、速度估计和 16 维隐变量依次拼接后送入 Actor。训练时按预测的均值和方差分别采样速度与隐变量，PPO 更新时复用采样噪声。速度使用高斯负对数似然监督。播放和部署时使用两者的均值。
 
 播放时，检查点所在目录的 `exported/` 下会生成 `encoder.pt`、`policy.pt`、`encoder.onnx` 和 `policy.onnx`。如果生成了 `policy.onnx.data`，部署时需将它与 `policy.onnx` 放在同一目录。
 

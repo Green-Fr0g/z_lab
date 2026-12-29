@@ -40,7 +40,7 @@ class DreamWaQPPO(PPO):
     def act(self, obs: TensorDict) -> torch.Tensor:
         """Cache the exact sampled context used to compute the behavior log probability."""
         history = obs["policy"]
-        noise = torch.randn(history.shape[0], self.encoder.latent_dim, device=history.device, dtype=history.dtype)
+        noise = torch.randn(history.shape[0], self.encoder.code_dim, device=history.device, dtype=history.dtype)
         rollout = obs.copy()
         rollout["policy"] = history[:, -1]
         rollout["encoder"] = history
@@ -120,7 +120,7 @@ class DreamWaQPPO(PPO):
             metrics = {"surrogate": surrogate, "entropy": entropy, "value": value}
             if keep.any():
                 terms = self.encoder.compute_losses(
-                    context[keep, :3], mean[keep], logvar[keep], obs["decoder_velocity"][keep], obs["next_policy"][keep]
+                    mean[keep], logvar[keep], obs["decoder_velocity"][keep], obs["next_policy"][keep]
                 )
                 autoencoder = sum(terms.values())
                 loss = loss + autoencoder
@@ -197,7 +197,7 @@ class DreamWaQPPO(PPO):
         rollout["encoder"] = history
         rollout["next_policy"] = torch.zeros_like(current)
         rollout["context"] = current.new_zeros(env.num_envs, 3 + cfg["encoder"]["latent_dim"])
-        rollout["noise"] = current.new_zeros(env.num_envs, cfg["encoder"]["latent_dim"])
+        rollout["noise"] = torch.zeros_like(rollout["context"])
         rollout["valid"] = current.new_zeros(env.num_envs, 1, dtype=torch.bool)
         cfg = {
             **cfg,

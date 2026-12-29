@@ -45,6 +45,7 @@ class DreamWaQVAE(nn.Module):
             input_dim = width
         self.encoder = nn.Sequential(*layers)
         self.vel_mean = nn.Linear(input_dim, 3)
+        self.vel_logvar = nn.Linear(input_dim, 3)
         self.latent_mean = nn.Linear(input_dim, latent_dim)
         self.latent_logvar = nn.Linear(input_dim, latent_dim)
         self.decoder = MLP(self.code_dim, policy_dim, hidden_dims[::-1], activation)
@@ -55,16 +56,18 @@ class DreamWaQVAE(nn.Module):
         if isinstance(self.obs_normalizer, EmpiricalNormalization):
             self.obs_normalizer.update(policy.reshape(-1, self.policy_dim))
 
-    def encode(self, history: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    def encode(self, history: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """Estimate body velocity and the latent posterior from oldest to newest frame."""
         if history.shape[1:] != self.history_shape:
             raise ValueError(f"Expected history shape {self.history_shape}, got {history.shape[1:]}.")
         hidden = self.encoder(self.obs_normalizer(history).flatten(1))
-        return self.vel_mean(hidden), self.latent_mean(hidden), self.latent_logvar(hidden).clamp(-20.0, 10.0)
+        mean = torch.cat((self.vel_mean(hidden), self.latent_mean(hidden)), dim=-1)
+        logvar = torch.cat((self.vel_logvar(hidden), self.latent_logvar(hidden)), dim=-1)
+        return mean, logvar.clamp(-20.0, 10.0)
 
     @staticmethod
     def reparameterize(mean: torch.Tensor, logvar: torch.Tensor, noise: torch.Tensor) -> torch.Tensor:
-        """Sample only the latent coordinates using the supplied standard normal noise."""
+        """Sample velocity and latent coordinates using the supplied standard normal noise."""
         return mean + noise * torch.exp(0.5 * logvar)
 
     def forward(
@@ -75,38 +78,40 @@ class DreamWaQVAE(nn.Module):
         noise: torch.Tensor | None = None,
         return_posterior: bool = False,
     ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Return [velocity, z], using the latent mean unless sampling is requested.
+        """Return [velocity, z], using posterior means unless sampling is requested.
 
-        Supply rollout noise to replay a sample during PPO updates. Request the latent
+        Supply rollout noise to replay a sample during PPO updates. Request the posterior
         mean and log variance alongside the context to reuse the same encoding for VAE supervision.
         """
-        velocity, mean, logvar = self.encode(history)
-        latent = mean
+        mean, logvar = self.encode(history)
+        context = mean
         if stochastic_output:
             if noise is None:
                 noise = torch.randn_like(mean)
             elif noise.shape != mean.shape:
-                raise ValueError(f"Expected latent noise shape {mean.shape}, got {noise.shape}.")
-            latent = self.reparameterize(mean, logvar, noise)
-        context = torch.cat((velocity, latent), dim=-1)
+                raise ValueError(f"Expected context noise shape {mean.shape}, got {noise.shape}.")
+            context = self.reparameterize(mean, logvar, noise)
         if return_posterior:
             return context, mean, logvar
         return context
 
     def compute_losses(
         self,
-        velocity: torch.Tensor,
         mean: torch.Tensor,
         logvar: torch.Tensor,
         target_velocity: torch.Tensor,
         next_policy: torch.Tensor,
     ) -> dict[str, torch.Tensor]:
         """Reuse the posterior for valid transitions and draw fresh noise for reconstruction."""
-        latent = self.reparameterize(mean, logvar, torch.randn_like(mean))
-        prediction = self.decoder(torch.cat((velocity, latent), dim=-1))
-        kl = mean.square() + logvar.exp() - 1 - logvar
+        sample = self.reparameterize(mean, logvar, torch.randn_like(mean))
+        prediction = self.decoder(sample)
+        velocity_mean, latent_mean = mean.split((3, self.latent_dim), dim=-1)
+        velocity_logvar, latent_logvar = logvar.split((3, self.latent_dim), dim=-1)
+        velocity_error = velocity_mean - target_velocity
+        velocity_nll = 0.5 * (velocity_error.square() * (-velocity_logvar).exp() + velocity_logvar)
+        kl = latent_mean.square() + latent_logvar.exp() - 1 - latent_logvar
         return {
-            "velocity": mse_loss(velocity, target_velocity),
+            "velocity": velocity_nll.mean(),
             "reconstruction": mse_loss(prediction, self.obs_normalizer(next_policy)),
             "context_kl": self.beta * 0.5 * kl.sum(dim=-1).mean(),
         }
